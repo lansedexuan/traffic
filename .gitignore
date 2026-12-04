@@ -1,0 +1,43 @@
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+*.egg
+.installed.cfg
+
+# 虚拟环境
+venv/
+env/
+ENV/
+.venv/
+
+# ---------- IDE / 编辑器 ----------
+.idea/
+*.iml
+.vscode/
+.spyderproject
+.ropeproject
+
+# ---------- 运行产物 / 大文件 ----------
+# SUMO 仿真结果（约 1GB）
+output/
+# 离线训练输出（loss 曲线数据等）
+output_offline/
+# 模型检查点（.pt 等）
+checkpoints/
+# 临时文件
+tmp/
+
+# ---------- 日志 ----------
+*.log
+pip-log.txt
+
+# ---------- 系统文件 ----------
+.DS_Store
+Thumbs.db
