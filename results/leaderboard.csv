@@ -1,2 +1,0 @@
-run,policy,scenario,episodes,checkpoint,att_mean,att_std,delay_mean,delay_std,delay_paper_mean,delay_paper_std,fuel_l100km_mean,fuel_l100km_std,co2_g_per_km_mean,co2_g_per_km_std,ttc_lt3_mean,ttc_lt3_std,ttc_lt3_per_veh_km_mean,ttc_lt3_per_veh_km_std,n_mean,n_std
-E00__CoTV_grid__none__hna__s42__20261207-1548,checkpoint,CoTV_1x1grid,20,/home/dk/ray_results/CoTV_1x1grid/PPO_CoTV-v0_964c7_00000_0_2026-12-07_15-48-27/checkpoint_000029,48.7821,0.420242,5.4826,0.289195,7.86881,0.420242,8.45797,0.123954,196.762,2.88361,32.35,6.69859,0.753044,0.15593,70,0

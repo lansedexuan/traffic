@@ -66,3 +66,24 @@ pip-log.txt
 # ---------- 系统文件 ----------
 .DS_Store
 Thumbs.db
+
+# ---------- 非代码：文档 / 论文 / 记忆 / 实验结果 / 实验登记 ----------
+# git 只跟踪项目代码；以下内容保留在本地，但不进入 git
+docs/
+papers/
+experiments/
+results/
+manifests/
+.claude/
+.mcp.json
+/CLAUDE.md
+/README.md
+configs/README.md
+src/README.md
+scripts/README.md
+tests/README.md
+/项目分析结论.md
+/修改
+/cotv复现.txt
+/cotvts复现.txt
+/cotvts运行.txt
