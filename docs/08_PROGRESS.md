@@ -122,3 +122,41 @@
 - 已提交 P0：`699f648`（57 files, +4835/-219）；工作树干净。
 - 已后台启动正式 baseline：`configs/experiments/E00_cotv_1x1.yaml --seed 42`（150 iterations）。
 - 预计 ~20–30 分钟；完成后跑 `scripts/evaluate.py --episodes 20`，再启动 seed 43/44。
+
+---
+
+## 2026-12-07 — E00 1×1 seed42 baseline 完成 + 上下文检查点
+
+**实验**
+
+- `run_id=E00__CoTV_grid__none__hna__s42__20261207-1548`
+- 训练：150 iter，11.44 min，1.62M env steps，最终 `episode_reward_mean=-272.42`（iter1 ≈ -1307）。
+- 独立评估：20 episodes（seeds 1001–1020，`explore=False`）：
+  - ATT **48.78 ± 0.42 s**
+  - Delay **5.48 ± 0.29 s**
+  - Fuel **8.46 ± 0.12 L/100km**
+  - CO₂ **196.76 ± 2.88 g/km**
+  - TTC<3s **32.35 ± 6.70**
+  - TTC<3s / veh-km **0.753 ± 0.156**
+  - 完成车辆 70.0 ± 0.0
+- 已写入 registry + `results/<run_id>/eval/eval_summary.json` + `results/leaderboard.csv`。
+
+**工具修复**
+
+- runner 之前把 43MB `progress.csv` + 45MB `result.json` 复制进 artifacts，且 CSV 字段超过 128KB 导致 metrics 全 null。已改为：提高 `csv.field_size_limit`、只存 `progress_tail.csv` + `last_row.json`；单 run artifacts 从 86MB 降到约 180KB。
+- FixedTime baseline 已跑通（1×1 cycle=60s smoke：ATT 82.92 / delay 38.91 / TTC/km 2.44；需 20 episodes + cycle 扫参）。
+
+**训练资源（1×1 150 iter）**
+
+- 15 workers + 1 learner；16 核，load ~11；内存 11/30GB；GPU 20%、1.2/16GB；磁盘剩余 130GB；`~/ray_results` 20GB。
+
+**上下文**
+
+- 会话上下文约 42%；已把压缩协议写入 `docs/06_CONTEXT.md` 第 11 节，并生成本检查点。
+- 下次新会话按 `/resume` 恢复；不要在压缩后先读大文件。
+
+**下一步**
+
+1. 启动 E00 1×1 seeds 43/44；再跑 1×6 3 seeds + 20-episode 评估。
+2. 用修复后的 collector 重新生成 1×1/1×6 npz（旧 npz 标签错误）。
+3. 开始 GA-ACP：图模块 + 动作条件 + 分位数头；同时清理 duplicate env 注册。

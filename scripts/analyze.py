@@ -58,8 +58,11 @@ def main() -> int:
             print(f"[analyze][WARN] failed to read {path}: {exc}")
             continue
         agg = data.get("aggregate", {}) or {}
+        run_name = path.parent.name
+        if run_name == "eval":
+            run_name = path.parent.parent.name
         row = {
-            "run": path.parent.name,
+            "run": run_name,
             "policy": data.get("policy", "checkpoint"),
             "scenario": data.get("scenario", ""),
             "episodes": data.get("episodes", ""),

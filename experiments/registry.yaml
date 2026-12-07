@@ -29,3 +29,88 @@
   - none
   - CoTV_grid
   - smoke
+- run_id: E00__CoTV_grid__none__hna__s42__20261207-1548
+  exp_id: E00
+  status: finished
+  hypothesis: Reproduce CoTV baseline with a trustworthy evaluation protocol.
+  scenario: CoTV_grid
+  method: none
+  seed: 42
+  git_sha: 0450f9215af27d27200fd12aec8a018116a1ace5
+  git_branch: main
+  dirty: false
+  config: configs/experiments/E00_cotv_1x1.yaml
+  config_hash: c92c7ed1f713d2bf273c94f1e35aeacf64d766c689811e1dcee92a875ce5a7c3
+  started: '2026-12-07T15:48:21+08:00'
+  finished: '2026-12-07T15:59:48+08:00'
+  duration_min: 11.44
+  artifacts: artifacts/runs/E00__CoTV_grid__none__hna__s42__20261207-1548
+  metrics:
+    training_iteration: 150
+    episode_reward_mean: -272.42371314769537
+    episode_reward_min: -316.22618507390075
+    episode_reward_max: -241.53510926846567
+    episode_len_mean: 720.0
+    timesteps_total: 1620000
+    time_total_s: 642.4505784511566
+    progress_source: /home/dk/ray_results/CoTV_1x1grid/PPO_CoTV-v0_964c7_00000_0_2026-12-07_15-48-27/progress.csv
+  eval_protocol: deterministic-20ep
+  conclusion: 'Baseline 1x1 seed42: delay 5.48±0.29, ATT 48.78±0.42; pending seeds
+    43/44.'
+  tags:
+  - none
+  - CoTV_grid
+  eval:
+    protocol: deterministic-20ep
+    seeds:
+    - 1001
+    - 1002
+    - 1003
+    - 1004
+    - 1005
+    - 1006
+    - 1007
+    - 1008
+    - 1009
+    - 1010
+    - 1011
+    - 1012
+    - 1013
+    - 1014
+    - 1015
+    - 1016
+    - 1017
+    - 1018
+    - 1019
+    - 1020
+    episodes: 20
+    metrics:
+      att:
+        mean: 48.78214285714286
+        std: 0.42024173392249203
+        n: 20
+      delay:
+        mean: 5.4826
+        std: 0.289195270740532
+        n: 20
+      fuel_l100km:
+        mean: 8.457970451360604
+        std: 0.12395369060620207
+        n: 20
+      co2_g_per_km:
+        mean: 196.76177320721516
+        std: 2.8836069810140157
+        n: 20
+      ttc_lt3:
+        mean: 32.35
+        std: 6.698585868045504
+        n: 20
+      ttc_lt3_per_veh_km:
+        mean: 0.7530435997113532
+        std: 0.15592974389640143
+        n: 20
+      n:
+        mean: 70.0
+        std: 0.0
+        n: 20
+    summary_path: results/E00__CoTV_grid__none__hna__s42__20261207-1548/eval/eval_summary.json

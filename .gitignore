@@ -44,6 +44,11 @@ wandb/
 mlruns/
 runs/
 
+# 评估原始输出（大文件）：只提交 results/**/eval/eval_summary.json 与 leaderboard
+results/**/eval/seed_*/
+results/**/eval/*.xml
+results/**/eval/*.csv
+
 # ---------- 大文件扩展名 ----------
 *.npz
 *.pt

@@ -25,6 +25,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -116,35 +117,88 @@ def _find_newest_progress(start_ts: float) -> Path | None:
     return max(candidates, key=lambda p: p.stat().st_mtime)
 
 
-def _read_last_progress_row(path: Path) -> dict:
+def _read_progress_tail(path: Path, tail_n: int = 5):
+    """Read the last N valid rows without loading the whole 40MB CSV.
+
+    Ray's progress.csv can contain fields >128KB (the default csv limit) and
+    may end with a partially-written line. We raise the field limit and keep
+    only rows with a non-empty ``training_iteration``.
+    """
+    csv.field_size_limit(10 ** 8)
+    tail = deque(maxlen=tail_n)
+    header = []
     try:
         with open(path, newline="", encoding="utf-8", errors="replace") as f:
-            rows = list(csv.DictReader(f))
-    except Exception:
-        return {}
-    return rows[-1] if rows else {}
+            reader = csv.DictReader(f)
+            header = list(reader.fieldnames or [])
+            for row in reader:
+                if row.get("training_iteration"):
+                    tail.append(row)
+    except Exception as exc:
+        print(f"[runner][WARN] progress.csv parse failed: {exc}")
+        return {}, [], header
+    return (tail[-1] if tail else {}), list(tail), header
 
 
 def _pick_metrics(row: dict) -> dict:
-    keys = [
+    aliases = {
+        "training_iteration": ["training_iteration"],
+        "episode_reward_mean": [
+            "episode_reward_mean", "sampler_results/episode_reward_mean"
+        ],
+        "episode_reward_min": [
+            "episode_reward_min", "sampler_results/episode_reward_min"
+        ],
+        "episode_reward_max": [
+            "episode_reward_max", "sampler_results/episode_reward_max"
+        ],
+        "episode_len_mean": [
+            "episode_len_mean", "sampler_results/episode_len_mean"
+        ],
+        "timesteps_total": [
+            "timesteps_total", "num_env_steps_sampled",
+            "info/num_env_steps_sampled",
+        ],
+        "time_total_s": ["time_total_s"],
+    }
+    out = {}
+    for key, candidates in aliases.items():
+        value = None
+        for name in candidates:
+            if row.get(name) not in (None, "", "nan"):
+                value = row[name]
+                break
+        if value is None:
+            out[key] = None
+            continue
+        try:
+            out[key] = float(value) if "." in str(value) else int(value)
+        except (TypeError, ValueError):
+            out[key] = value
+    return out
+
+
+def _write_progress_tail(path: Path, rows: list, header: list) -> None:
+    """Write a small CSV with selected columns for later inspection."""
+    if not rows:
+        return
+    preferred = [
         "training_iteration",
         "episode_reward_mean",
         "episode_reward_min",
         "episode_reward_max",
         "episode_len_mean",
         "timesteps_total",
+        "num_env_steps_sampled",
         "time_total_s",
+        "sampler_results/episode_reward_mean",
     ]
-    out = {}
-    for k in keys:
-        if k not in row:
-            out[k] = None
-            continue
-        try:
-            out[k] = float(row[k]) if "." in str(row[k]) else int(row[k])
-        except (TypeError, ValueError):
-            out[k] = row[k]
-    return out
+    cols = [c for c in preferred if c in header] or header
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(row)
 
 
 def _append_registry(entry: dict) -> None:
@@ -268,12 +322,15 @@ def main() -> int:
     if progress is not None:
         ray_dir = run_dir / "ray"
         ray_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(progress, ray_dir / "progress.csv")
-        for name in ("result.json", "params.json"):
-            sibling = progress.parent / name
-            if sibling.exists():
-                shutil.copy2(sibling, ray_dir / name)
-        metrics = _pick_metrics(_read_last_progress_row(progress))
+        # Do NOT copy the full progress.csv (can be 40MB+) or result.json.
+        # Keep a 5-row tail with selected columns + the last row as JSON.
+        last_row, tail_rows, header = _read_progress_tail(progress)
+        _write_progress_tail(ray_dir / "progress_tail.csv", tail_rows, header)
+        metrics = _pick_metrics(last_row)
+        _write_json(ray_dir / "last_row.json", metrics)
+        params = progress.parent / "params.json"
+        if params.exists():
+            shutil.copy2(params, ray_dir / "params.json")
         metrics["progress_source"] = str(progress)
     else:
         if status == "finished":

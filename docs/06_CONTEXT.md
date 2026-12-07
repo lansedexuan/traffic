@@ -165,3 +165,60 @@ Claude 执行步骤（或用户输入 `/handoff`）：
 - `.claude/commands/resume.md`、`handoff.md`：本项目已提供。
 - `scripts/session_snapshot.py`（可选）：打印 git 状态、最近 run、STATE 摘要；Claude 可用 Bash 直接跑。
 - 不建议做“自动改文档”的 hook：研究结论需要人/模型判断，自动写入容易污染。
+
+---
+
+## 11. 上下文压缩协议（Context Compaction）
+
+> 适用：上下文占用 ≥60%，或一次会话即将结束但工作未收尾。
+> 原则：**先落盘，再压缩；压缩只保留“指针 + 结论 + 下一步”，细节留在 docs。**
+
+### 11.1 三步落盘（压缩前必须做）
+
+1. **更新 `docs/00_STATE.md`**：当前阶段、最近 run + 关键数字、下一步 3 件事、阻塞。
+2. **追加 `docs/08_PROGRESS.md`**：一条“上下文检查点”，只写：
+   - 今天完成了什么（带 run_id / 文件路径 / 证据）；
+   - 哪些结论已确认、哪些被推翻；
+   - 下一步 3 件事；
+   - 不要粘长日志/代码。
+3. **更新 memory**：`~/.claude/projects/-home-dk-ZYXProjects-cotvts/memory/cotvts-thesis-project.md`
+   - 只写“当前阶段 + 指针”，不写细节。
+
+### 11.2 `/compact` 指令模板
+
+在 Claude Code 中执行：
+
+```
+/compact 保留以下语义，其余压缩为指针：
+1) 用户目标：仅硕士毕业论文，1-2 月初稿 + 1 个月完善（12 周）；
+2) 论文主线：GA-ACP（图+动作条件+分位数）+ PFCC（lookahead+PBRS+CVaR）；
+3) P0 已修：数据窗口、ckpt strict、特征、独立评估、seed、FixedTime；未修：数据集重采集、duplicate env 注册、Dublin、MaxPressure；
+4) 当前实验：E00 CoTV 1x1 seed42 已完成，eval 20ep：ATT 48.78±0.42 / delay 5.48±0.29 / TTC/km 0.753±0.156；下一步 seeds 43/44、1x6 3 seeds、重采数据集、GA-ACP；
+5) 关键文件：docs/00_STATE.md、docs/08_PROGRESS.md、docs/01_THESIS.md、docs/04_EXPERIMENTS.md、experiments/registry.yaml；
+6) 丢弃：长日志、重复代码、失败的中间尝试细节（需要时按路径回查）。
+```
+
+### 11.3 保留 / 丢弃清单
+
+| 必须保留 | 可以丢弃 |
+|---|---|
+| 用户约束（时间、目标、工具权限） | 完整代码块 |
+| 两个大创新点 + 通过标准 | 反复试错的命令输出 |
+| P0 已修/未修清单 | 长日志、完整 progress.csv |
+| 当前 run_id + 关键指标 | 中间版本的讨论 |
+| 下一步 3 件事 + 阻塞 | 已写入 docs 的文献细节 |
+| 文件路径（docs/registry/results） | 临时 `/tmp` 路径 |
+
+### 11.4 压缩后验证
+
+1. 新会话先跑 `/resume`，用 10 行复述当前状态；
+2. 如果复述缺了“两个创新点/P0/当前 run/下一步”，说明压缩过度，重新从 `docs/00_STATE.md` 补；
+3. 不要在压缩后立刻读大文件；先按 `docs/README.md` 的阅读地图定位。
+
+### 11.5 降低上下文增速的日常习惯
+
+- 读代码用 `grep -n` + `Read offset/limit`，不整文件读；
+- 大范围调研/搜索交给 subagent，只把结论带回来；
+- 日志只看 `tail` 的关键行，不 `cat` 全量；
+- 每个结论落 docs 后，对话里只保留指针；
+- 每周归档一次 `08_PROGRESS.md`，主文件保留最近 30 条。
