@@ -11,7 +11,7 @@
 | `CoTV_2023_TITS_arXiv2201.13143.pdf` | CoTV 论文 PDF（arXiv 2201.13143v2，2023-02-14） |
 | `CoTV_2023_TITS_arXiv2201.13143.txt` | `pdftotext -layout` 提取的文本，便于检索表格 |
 | `CoTV_reproduction_comparison.md` | **本项目 E00 CoTV 1×1 结果 vs 原文 Table III 的对比与结论** |
-| `../external/CoTV_upstream/` | 上游 GitHub 仓库（`Guojyjy/CoTV`，gitignored，仅本地参考） |
+| `../external/CoTV_upstream/` | 上游 GitHub 仓库（`Guojyjy/CoTV`，gitignored）。当前 `git clone` 因远端 EOF 失败，正在用 zip 重试；论文结果对比以 PDF Table III 为准，本地 `flow/` 已有 CoTV 代码可参考。 |
 
 ## 论文元数据
 

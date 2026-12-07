@@ -3,7 +3,7 @@
 > 更新：2026-12-07
 > 论文：CoTV, IEEE T-ITS 2023（arXiv:2201.13143v2）
 > 原文位置：`papers/CoTV_2023_TITS_arXiv2201.13143.pdf`；表格提取：`papers/CoTV_2023_TITS_arXiv2201.13143.txt`
-> 上游代码：`external/CoTV_upstream`（GitHub: Guojyjy/CoTV）
+> 上游代码：GitHub `Guojyjy/CoTV`（`git clone` 因远端 EOF 失败，正在 zip 重试；结果对比以论文 Table III 为准，本地 `flow/` 已有 CoTV 代码）
 > 本项目 run：`E00__CoTV_grid__none__hna__s42__20261207-1548`
 
 ## 1. 原文 Table III（1×1 grid，100% CAV）

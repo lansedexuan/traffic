@@ -118,3 +118,28 @@
         std: 0.4202417339224936
         n: 20
     summary_path: results/E00__CoTV_grid__none__hna__s42__20261207-1548/eval/eval_summary.json
+- run_id: E00__CoTV_grid__none__hna__s43__20261207-1606
+  exp_id: E00
+  status: aborted
+  hypothesis: Reproduce CoTV baseline with a trustworthy evaluation protocol.
+  scenario: CoTV_grid
+  method: none
+  seed: 43
+  git_sha: 9166d7e960e729a0ff5e1ed3a42774a12bb0531e
+  git_branch: main
+  dirty: false
+  config: configs/experiments/E00_cotv_1x1.yaml
+  config_hash: null
+  started: '2026-12-07T16:06:00+08:00'
+  finished: '2026-12-07T16:26:00+08:00'
+  duration_min: 20.0
+  artifacts: artifacts/runs/E00__CoTV_grid__none__hna__s43__20261207-1606
+  metrics: {}
+  eval_protocol: not-run
+  conclusion: 'Aborted: stuck at iter 17 with TraCI connection refused / worker restarts;
+    rerun.'
+  tags:
+  - none
+  - CoTV_grid
+  - aborted
+  - seed43
