@@ -46,13 +46,29 @@ def _infer_layout(C: int, c_per_agent: Optional[int]) -> Tuple[int, int]:
     return 1, C
 
 
-def _variable_names(C: int):
-    names = ["density", "speed", "queue", "dist"]
-    return [names[i % 4] for i in range(C)]
+def _variable_indices(C: int, c_per_agent: Optional[int]):
+    """Channel indices for [density, speed, queue, dist] per TL agent.
+
+    Collector layout is per-agent contiguous, and inside one agent block the
+    four features repeat per incoming edge:
+        agent0: [dens, speed, queue, dist] * n_edges
+        agent1: ...
+    So the old ``range(v, C, 4)`` only works when all agents have one edge.
+    """
+    if c_per_agent and c_per_agent >= 4 and C % c_per_agent == 0:
+        n_tl = C // c_per_agent
+        n_edges = c_per_agent // 4
+        return [
+            [a * c_per_agent + e * 4 + v
+             for a in range(n_tl) for e in range(n_edges)]
+            for v in range(4)
+        ]
+    return [list(range(v, C, 4)) for v in range(4)]
 
 
 def _metrics(
-    pred: np.ndarray, target: np.ndarray, last_hist: np.ndarray
+    pred: np.ndarray, target: np.ndarray, last_hist: np.ndarray,
+    c_per_agent: Optional[int] = None,
 ) -> dict:
     """Per-horizon and per-variable metrics in original scale.
 
@@ -72,11 +88,10 @@ def _metrics(
         )
         per_h.append(dict(horizon=hh + 1, mae=mae, rmse=rmse,
                           smape=smape, persistence_mae=mae_p, skill=skill))
-    # per-variable (pooled over horizons)
+    # per-variable (pooled over horizons), using the collector channel layout
     per_v = []
     names = ["density", "speed", "queue", "dist"]
-    for i, name in enumerate(names):
-        idx = np.arange(i, c, 4)
+    for name, idx in zip(names, _variable_indices(c, c_per_agent)):
         if len(idx) == 0:
             continue
         yt = target[:, :, idx]
@@ -175,7 +190,7 @@ def train_ga_acp(
         pred = np.concatenate(preds, axis=0) if preds else np.zeros_like(Yva)
         pred = pred * std + mean
         last_hist = Xva[:, -1, :]
-        m = _metrics(pred, Yva, last_hist)
+        m = _metrics(pred, Yva, last_hist, meta.get("C_per_agent"))
         val_mae = m["overall_mae"]
         history.append(dict(epoch=ep, train_loss=train_loss, val_mae=val_mae))
         print(f"[ga_acp] ep{ep:02d} loss={train_loss:.5f} val_mae={val_mae:.5f}")
@@ -228,7 +243,7 @@ def evaluate_ga_acp(
             ab = torch.from_numpy(A[i:i + batch_size]).to(device)
             preds.append(model(xb, ab).mean.cpu().numpy())
     pred = np.concatenate(preds, axis=0) * std + mean
-    m = _metrics(pred, Y, X[:, -1, :])
+    m = _metrics(pred, Y, X[:, -1, :], meta.get("C_per_agent"))
     m["n"] = int(N)
     return m
 

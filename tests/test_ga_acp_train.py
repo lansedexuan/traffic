@@ -1,7 +1,34 @@
 """End-to-end smoke test for the GA-ACP trainer on synthetic data."""
 import numpy as np
 
-from cotvts.predictors.train import evaluate_ga_acp, train_ga_acp
+from cotvts.predictors.train import (
+    _metrics,
+    _variable_indices,
+    evaluate_ga_acp,
+    train_ga_acp,
+)
+
+
+def test_variable_indices_follow_collector_layout():
+    # 2 TL agents, 2 incoming edges each, 4 features per edge.
+    assert _variable_indices(16, 8) == [
+        [0, 4, 8, 12],
+        [1, 5, 9, 13],
+        [2, 6, 10, 14],
+        [3, 7, 11, 15],
+    ]
+
+
+def test_metrics_per_variable_uses_agent_blocks():
+    target = np.zeros((2, 3, 16), dtype=np.float32)
+    pred = np.zeros_like(target)
+    pred[:, :, [2, 6, 10, 14]] = 1.0  # queue channels only
+    m = _metrics(pred, target, target[:, -1, :], c_per_agent=8)
+    by_name = {v["variable"]: v["mae"] for v in m["per_variable"]}
+    assert by_name["queue"] == 1.0
+    assert by_name["density"] == 0.0
+    assert by_name["speed"] == 0.0
+    assert by_name["dist"] == 0.0
 
 
 def test_train_eval_synthetic(tmp_path):
