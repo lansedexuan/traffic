@@ -28,6 +28,10 @@ METRIC_KEYS = [
     "co2_g_per_km",
     "ttc_lt3",
     "ttc_lt3_per_veh_km",
+    "aql_m",
+    "aql_m_exp",
+    "awt",
+    "throughput_veh_h",
     "n",
 ]
 
