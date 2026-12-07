@@ -74,7 +74,9 @@ class GAACP(nn.Module):
             batch_first=True,
             norm_first=True,
         )
-        self.encoder = nn.TransformerEncoder(layer, num_layers=c.num_layers)
+        self.encoder = nn.TransformerEncoder(
+            layer, num_layers=c.num_layers, enable_nested_tensor=False
+        )
         self.graph = GraphMixer(
             c.d_model, c.n_tl, c.c_per_tl, c.n_heads, c.dropout
         )
