@@ -62,6 +62,10 @@ def main() -> int:
                     help="ablation: disable graph mixing")
     tr.add_argument("--no-action", action="store_true",
                     help="ablation: ignore action conditioning")
+    tr.add_argument("--no-residual", action="store_true",
+                    help="predict absolute values instead of persistence deltas")
+    tr.add_argument("--no-calibrate", action="store_true",
+                    help="skip per-variable residual shrinkage calibration")
     tr.add_argument("--seed", type=int, default=42)
     tr.add_argument("--device", default=None)
 
@@ -83,7 +87,9 @@ def main() -> int:
             lr=args.lr, val_frac=args.val_frac, n_actions=args.n_actions,
             d_model=args.d_model, n_heads=args.heads, num_layers=args.layers,
             dropout=args.dropout, use_graph=not args.no_graph,
-            use_action=not args.no_action, seed=args.seed, device=args.device,
+            use_action=not args.no_action, residual=not args.no_residual,
+            calibrate=not args.no_calibrate,
+            seed=args.seed, device=args.device,
         )
         _print_metrics(ckpt["val_metrics"])
     else:

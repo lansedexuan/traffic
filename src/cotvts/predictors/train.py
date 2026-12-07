@@ -70,6 +70,41 @@ def _variable_indices(C: int, c_per_agent: Optional[int]):
     return [list(range(v, C, 4)) for v in range(4)]
 
 
+def _apply_residual_scale(pred: np.ndarray, base: np.ndarray,
+                          scale: np.ndarray, C: int,
+                          c_per_agent: Optional[int]) -> np.ndarray:
+    """Shrink residual predictions toward persistence per horizon/variable."""
+    out = np.array(pred, copy=True)
+    for v, idx in enumerate(_variable_indices(C, c_per_agent)):
+        a = np.asarray(scale[:, v], dtype=np.float32)[None, :, None]
+        b = base[:, idx][:, None, :]
+        out[:, :, idx] = b + a * (out[:, :, idx] - b)
+    return out
+
+
+def _calibrate_residual_scale(pred: np.ndarray, target: np.ndarray,
+                              base: np.ndarray, C: int,
+                              c_per_agent: Optional[int]) -> np.ndarray:
+    """Choose per-horizon/per-variable residual shrinkage on validation."""
+    H = target.shape[1]
+    scale = np.ones((H, 4), dtype=np.float32)
+    grid = np.linspace(0.0, 1.25, 11, dtype=np.float32)
+    for v, idx in enumerate(_variable_indices(C, c_per_agent)):
+        for h in range(H):
+            yt = target[:, h, idx]
+            b = base[:, idx]
+            r = pred[:, h, idx] - b
+            best_mae = float(np.mean(np.abs(b - yt)))
+            best_a = 0.0
+            for a in grid:
+                mae = float(np.mean(np.abs(b + a * r - yt)))
+                if mae < best_mae - 1e-9:
+                    best_mae = mae
+                    best_a = float(a)
+            scale[h, v] = best_a
+    return scale
+
+
 def _metrics(
     pred: np.ndarray, target: np.ndarray, last_hist: np.ndarray,
     c_per_agent: Optional[int] = None,
@@ -155,6 +190,8 @@ def train_ga_acp(
     dropout: float = 0.1,
     use_graph: bool = True,
     use_action: bool = True,
+    residual: bool = True,
+    calibrate: bool = True,
     seed: int = 42,
     device: Optional[str] = None,
 ):
@@ -177,7 +214,7 @@ def train_ga_acp(
     Xva, Yva, Ava = X[val_mask], Y[val_mask], A[val_mask]
 
     mean = Xtr.reshape(-1, C).mean(axis=0)
-    std = Xtr.reshape(-1, C).std(axis=0) + 1e-6
+    std = np.maximum(Xtr.reshape(-1, C).std(axis=0), 1e-3)
     Xtr_n = (Xtr - mean) / std
     Ytr_n = (Ytr - mean) / std
     Xva_n = (Xva - mean) / std
@@ -186,7 +223,7 @@ def train_ga_acp(
     # Actions mix binary TL switches and continuous CAV acceleration; normalize
     # per action dimension so the action encoder sees comparable scales.
     a_mean = Atr.reshape(-1, Atr.shape[-1]).mean(axis=0)
-    a_std = Atr.reshape(-1, Atr.shape[-1]).std(axis=0) + 1e-6
+    a_std = np.maximum(Atr.reshape(-1, Atr.shape[-1]).std(axis=0), 1e-3)
     Atr_n = (Atr - a_mean) / a_std
     Ava_n = (Ava - a_mean) / a_std
 
@@ -194,7 +231,7 @@ def train_ga_acp(
         input_dim=C, past_len=L, horizon=H, n_tl=n_tl, c_per_tl=c_per_tl,
         n_actions=n_actions, d_model=d_model, n_heads=n_heads,
         num_layers=num_layers, dropout=dropout,
-        use_graph=use_graph, use_action=use_action,
+        use_graph=use_graph, use_action=use_action, residual=residual,
     )
     model = GAACP(cfg).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
@@ -249,6 +286,34 @@ def train_ga_acp(
     if best_state is not None:
         model.load_state_dict(best_state)
 
+    # Recompute validation predictions with the selected best state, then fit
+    # a residual shrinkage factor; alpha=0 falls back to persistence.
+    model.eval()
+    preds = []
+    with torch.no_grad():
+        for i in range(0, len(Xva), batch_size):
+            xb = torch.from_numpy(Xva_n[i:i + batch_size]).to(device)
+            ab = torch.from_numpy(Ava_n[i:i + batch_size]).to(device)
+            preds.append(model(xb, ab).mean.cpu().numpy())
+    pred_raw = np.concatenate(preds, axis=0) if preds else np.zeros_like(Yva)
+    pred_raw = pred_raw * std + mean
+    last_hist = Xva[:, -1, :]
+    raw_metrics = _metrics(
+        pred_raw, Yva, last_hist, meta.get("C_per_agent")
+    )
+    scale = None
+    final_metrics = raw_metrics
+    if residual and calibrate:
+        scale = _calibrate_residual_scale(
+            pred_raw, Yva, last_hist, C, meta.get("C_per_agent")
+        )
+        pred_cal = _apply_residual_scale(
+            pred_raw, last_hist, scale, C, meta.get("C_per_agent")
+        )
+        final_metrics = _metrics(
+            pred_cal, Yva, last_hist, meta.get("C_per_agent")
+        )
+
     ckpt = {
         "config": asdict(cfg),
         "state_dict": model.state_dict(),
@@ -256,7 +321,9 @@ def train_ga_acp(
         "action_norm": {"mean": a_mean, "std": a_std},
         "meta": meta,
         "val_frac": val_frac,
-        "val_metrics": best_metrics if best_metrics is not None else m,
+        "residual_scale": scale,
+        "val_metrics": final_metrics,
+        "val_metrics_raw": raw_metrics,
         "history": history,
     }
     Path(ckpt_path).parent.mkdir(parents=True, exist_ok=True)
@@ -304,7 +371,14 @@ def evaluate_ga_acp(
             ab = torch.from_numpy(A[i:i + batch_size]).to(device)
             preds.append(model(xb, ab).mean.cpu().numpy())
     pred = np.concatenate(preds, axis=0) * std + mean
-    m = _metrics(pred, Y, X[:, -1, :], meta.get("C_per_agent"))
+    base = X[:, -1, :]
+    scale = payload.get("residual_scale")
+    if scale is not None:
+        pred = _apply_residual_scale(
+            pred, base, np.asarray(scale, dtype=np.float32),
+            C, meta.get("C_per_agent"),
+        )
+    m = _metrics(pred, Y, base, meta.get("C_per_agent"))
     m["n"] = int(N)
     m["split"] = split
     return m

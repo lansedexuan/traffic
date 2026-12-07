@@ -46,6 +46,7 @@ class GAACPConfig:
     quantiles: Sequence[float] = DEFAULT_QUANTILES
     use_graph: bool = True
     use_action: bool = True
+    residual: bool = False
 
     def __post_init__(self):
         self.quantiles = tuple(float(q) for q in self.quantiles)
@@ -97,6 +98,10 @@ class GAACP(nn.Module):
         self.out = nn.Linear(
             c.d_model, c.input_dim * len(c.quantiles)
         )
+        if c.residual:
+            # Start from exact persistence; the network only learns the delta.
+            nn.init.zeros_(self.out.weight)
+            nn.init.zeros_(self.out.bias)
         self.register_buffer(
             "default_adj", chain_adjacency(c.n_tl), persistent=False
         )
@@ -148,6 +153,11 @@ class GAACP(nn.Module):
         # 5) quantile head
         raw = self.out(ctx).view(b, c.horizon, c.input_dim, len(c.quantiles))
         quantiles = sort_quantiles(raw)
+        if c.residual:
+            # x is normalized by the caller; adding the last observed frame
+            # makes the zero-output model exactly persistence.
+            base = x[:, -1, :].unsqueeze(1).unsqueeze(-1)  # [B,1,C,1]
+            quantiles = quantiles + base
         mean = quantiles[..., median_index(c.quantiles)]
         return ForecastOutput(mean=mean, quantiles=quantiles)
 

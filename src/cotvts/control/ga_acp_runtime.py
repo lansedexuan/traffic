@@ -62,10 +62,14 @@ class GAACPRuntime:
             torch.from_numpy(xn).to(self.device),
             torch.from_numpy(an).to(self.device),
         )
-        return (
-            out.mean.cpu().numpy(),
-            out.quantiles.cpu().numpy(),
-        )
+        mean = out.mean.cpu().numpy()
+        quant = out.quantiles.cpu().numpy()
+        mu = np.asarray(self.norm["mean"], dtype=np.float32)
+        sd = np.asarray(self.norm["std"], dtype=np.float32)
+        mean = mean * sd[None, None, :] + mu[None, None, :]
+        quant = (quant * sd[None, None, :, None]
+                 + mu[None, None, :, None])
+        return mean, quant
 
     def queue_indices(self) -> list[int]:
         """Channel indices of the queue feature for the collector layout."""

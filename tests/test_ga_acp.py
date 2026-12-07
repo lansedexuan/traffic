@@ -40,6 +40,16 @@ def test_action_conditioning_changes_output():
     assert not torch.allclose(m0, m1)
 
 
+def test_residual_zero_output_is_persistence():
+    model = _model(residual=True)
+    with torch.no_grad():
+        model.out.weight.zero_()
+        model.out.bias.zero_()
+    x = torch.randn(2, 8, 12)
+    out = model(x, torch.zeros(2, 3, 4))
+    assert torch.allclose(out.mean, x[:, -1, :].unsqueeze(1), atol=1e-6)
+
+
 def test_ablation_flags_disable_graph_and_action():
     model = _model(use_graph=False, use_action=False)
     x = torch.randn(2, 8, 12)
