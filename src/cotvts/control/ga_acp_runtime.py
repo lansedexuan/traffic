@@ -1,0 +1,105 @@
+"""Runtime adapter for a frozen GA-ACP checkpoint (PFCC building block).
+
+The training code stores ``config/state_dict/norm/action_norm``; this adapter
+exposes a small NumPy-in/NumPy-out interface so the SUMO wrapper and offline
+analysis do not depend on training internals.
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+import numpy as np
+import torch
+
+from ..predictors.ga_acp import GAACP, GAACPConfig
+
+
+class GAACPRuntime:
+    def __init__(self, ckpt_path: str, device: Optional[str] = None):
+        self.device = device or ("cuda:0" if torch.cuda.is_available() else "cpu")
+        payload = torch.load(
+            ckpt_path, map_location=self.device, weights_only=False
+        )
+        self.config = GAACPConfig(**payload["config"])
+        self.model = GAACP(self.config).to(self.device)
+        self.model.load_state_dict(payload["state_dict"], strict=True)
+        self.model.eval()
+        self.norm = payload["norm"]
+        self.action_norm = payload.get("action_norm", {
+            "mean": np.zeros(self.config.n_actions, dtype=np.float32),
+            "std": np.ones(self.config.n_actions, dtype=np.float32),
+        })
+        self.meta = payload.get("meta", {})
+
+    @torch.no_grad()
+    def predict(self, x: np.ndarray,
+                actions: Optional[np.ndarray] = None
+                ) -> tuple[np.ndarray, np.ndarray]:
+        """Return ``(mean [B,H,C], quantiles [B,H,C,Q])`` in original scale."""
+        x = np.asarray(x, dtype=np.float32)
+        if x.ndim == 2:
+            x = x[None]
+        b = x.shape[0]
+        if actions is None:
+            actions = np.zeros(
+                (b, self.config.horizon, self.config.n_actions),
+                dtype=np.float32,
+            )
+        actions = np.asarray(actions, dtype=np.float32)
+        if actions.ndim == 2:
+            actions = actions[None]
+        if actions.shape[0] == 1 and b > 1:
+            actions = np.repeat(actions, b, axis=0)
+        if actions.shape != (b, self.config.horizon, self.config.n_actions):
+            raise ValueError(
+                f"actions shape {actions.shape} != "
+                f"{(b, self.config.horizon, self.config.n_actions)}"
+            )
+
+        xn = (x - self.norm["mean"]) / self.norm["std"]
+        an = (actions - self.action_norm["mean"]) / self.action_norm["std"]
+        out = self.model(
+            torch.from_numpy(xn).to(self.device),
+            torch.from_numpy(an).to(self.device),
+        )
+        return (
+            out.mean.cpu().numpy(),
+            out.quantiles.cpu().numpy(),
+        )
+
+    def queue_indices(self) -> list[int]:
+        """Channel indices of the queue feature for the collector layout."""
+        c_pa = self.config.c_per_tl
+        n_tl = self.config.n_tl
+        n_edges = max(1, c_pa // 4)
+        return [
+            a * c_pa + e * 4 + 2
+            for a in range(n_tl) for e in range(n_edges)
+        ]
+
+    def congestion_potential(
+        self,
+        x: np.ndarray,
+        actions: Optional[np.ndarray] = None,
+        horizon_weights: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
+        """PBRS potential ``-weighted mean predicted queue`` per sample.
+
+        Returns shape ``[B]``.  It is a function of the state only when the
+        caller supplies a state-determined reference action (e.g. hold the
+        current phase and zero CAV acceleration).
+        """
+        mean, _ = self.predict(x, actions)
+        q = mean[:, :, self.queue_indices()]  # [B,H,n_queue]
+        if horizon_weights is None:
+            score = q.mean(axis=(1, 2))
+        else:
+            w = np.asarray(horizon_weights, dtype=np.float32)
+            if w.shape != (self.config.horizon,):
+                raise ValueError(
+                    f"horizon_weights shape {w.shape} != "
+                    f"({self.config.horizon},)"
+                )
+            w = w / max(float(w.sum()), 1e-12)
+            score = (q * w[None, :, None]).sum(axis=1).mean(axis=1)
+        return -score.astype(np.float32)
