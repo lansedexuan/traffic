@@ -190,6 +190,8 @@ def parse_tripinfo(path: Path, speed_limit: float = 15.0) -> dict:
                 duration=duration,
                 routeLength=route_len,
                 timeLoss=time_loss,
+                waitingTime=float(trip.get("waitingTime", 0.0)),
+                departDelay=float(trip.get("departDelay", 0.0)),
                 fuel_abs=fuel,
                 CO2_abs=co2,
             )
@@ -197,7 +199,8 @@ def parse_tripinfo(path: Path, speed_limit: float = 15.0) -> dict:
 
     if not rows:
         return dict(n=0, att=None, delay=None, delay_paper=None,
-                    fuel_l100km=None, co2_g_per_km=None, total_length_m=0.0)
+                    fuel_l100km=None, co2_g_per_km=None, total_length_m=0.0,
+                    awt=None, depart_delay=None)
 
     n = len(rows)
     total_len = sum(r["routeLength"] for r in rows)
@@ -216,7 +219,36 @@ def parse_tripinfo(path: Path, speed_limit: float = 15.0) -> dict:
         delay_paper=delay_paper,
         fuel_l100km=(fuel_sum / (total_len / 100.0)) if total_len > 0 else None,
         co2_g_per_km=(co2_sum / total_len) if total_len > 0 else None,
+        awt=float(np.mean([r["waitingTime"] for r in rows])),
+        depart_delay=float(np.mean([r["departDelay"] for r in rows])),
         total_length_m=total_len,
+    )
+
+
+def parse_queue(path: Path) -> dict:
+    """Parse SUMO queue-output; returns mean queue length/time over lanes/steps."""
+    import re
+
+    text = path.read_text(encoding="utf-8", errors="replace")
+    vals, exps, times = [], [], []
+    for m in re.finditer(r"<lane\b[^>]*>", text):
+        tag = m.group(0)
+        q = re.search(r'queueing_length="([^"]+)"', tag)
+        qe = re.search(r'queueing_length_experimental="([^"]+)"', tag)
+        qt = re.search(r'queueing_time="([^"]+)"', tag)
+        try:
+            if q:
+                vals.append(float(q.group(1)))
+            if qe:
+                exps.append(float(qe.group(1)))
+            if qt:
+                times.append(float(qt.group(1)))
+        except ValueError:
+            pass
+    return dict(
+        aql_m=float(np.mean(vals)) if vals else None,
+        aql_m_exp=float(np.mean(exps)) if exps else None,
+        queue_time_mean=float(np.mean(times)) if times else None,
     )
 
 
@@ -510,6 +542,7 @@ def main() -> int:
             files = [p for p in ep_dir.iterdir() if p.is_file()]
         trip_path = _pick_largest(files, "-tripinfo.xml")
         ssm_path = _pick_largest(files, "-ssm.xml")
+        queue_path = _pick_largest(files, "-queue.xml")
 
         if trip_path is not None:
             stable = out_dir / f"seed_{seed}_tripinfo.xml"
@@ -519,6 +552,16 @@ def main() -> int:
                 rec.update(parse_tripinfo(stable, speed_limit=speed_limit))
             except Exception as exc:
                 print(f"[eval][WARN] tripinfo parse failed: {exc}")
+        if queue_path is not None:
+            stable_q = out_dir / f"seed_{seed}_queue.xml"
+            stable_q.write_bytes(queue_path.read_bytes())
+            rec["queue"] = str(stable_q)
+            try:
+                rec.update(parse_queue(stable_q))
+            except Exception as exc:
+                print(f"[eval][WARN] queue parse failed: {exc}")
+        if rec.get("n") is not None:
+            rec["throughput_veh_h"] = float(rec["n"]) / max(horizon / 3600.0, 1e-9)
         if ssm_path is not None and not args.no_ttc:
             stable = out_dir / f"seed_{seed}_ssm.xml"
             stable.write_bytes(ssm_path.read_bytes())
@@ -543,7 +586,8 @@ def main() -> int:
         )
 
     keys = ["att", "delay", "delay_paper", "fuel_l100km", "co2_g_per_km",
-            "ttc_lt3", "ttc_lt3_per_veh_km", "n"]
+            "awt", "depart_delay", "aql_m", "aql_m_exp", "queue_time_mean",
+            "throughput_veh_h", "ttc_lt3", "ttc_lt3_per_veh_km", "n"]
     aggregate = {}
     for k in keys:
         vals = [r.get(k) for r in per_episode if r.get(k) is not None]

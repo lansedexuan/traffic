@@ -6,15 +6,15 @@ per-vehicle entries.
 """
 from pathlib import Path
 
-from scripts.evaluate import count_ttc_conflicts, parse_tripinfo
+from scripts.evaluate import count_ttc_conflicts, parse_queue, parse_tripinfo
 
 
 TRIPINFO = """<?xml version="1.0" encoding="UTF-8"?>
 <tripinfos>
   <tripinfo id="v0" depart="0" arrival="10" duration="10" routeLength="100"
-            timeLoss="2"><emissions fuel_abs="1000" CO2_abs="2500"/></tripinfo>
+            timeLoss="2" waitingTime="1" departDelay="0.5"><emissions fuel_abs="1000" CO2_abs="2500"/></tripinfo>
   <tripinfo id="v1" depart="0" arrival="20" duration="20" routeLength="200"
-            timeLoss="4"><emissions fuel_abs="2000" CO2_abs="5000"/></tripinfo>
+            timeLoss="4" waitingTime="3" departDelay="1.5"><emissions fuel_abs="2000" CO2_abs="5000"/></tripinfo>
 </tripinfos>
 """
 
@@ -32,6 +32,8 @@ def test_parse_tripinfo_complete(tmp_path: Path):
     # fuel: 3000 ml over 300 m -> 1000 L/100km? 3000/(300/100)=1000
     assert out["fuel_l100km"] == 1000.0
     assert out["co2_g_per_km"] == 7500 / 300
+    assert out["awt"] == 2.0
+    assert out["depart_delay"] == 1.0
 
 
 def test_parse_tripinfo_missing_closing_tag(tmp_path: Path):
@@ -55,3 +57,24 @@ def test_count_ttc_from_partial_ssm(tmp_path: Path):
     # 1.5 + 2.9 are <= 3.0
     assert count_ttc_conflicts(path, threshold=3.0) == 2
     assert count_ttc_conflicts(path, threshold=6.0) == 3
+
+
+def test_parse_queue_metrics(tmp_path: Path):
+    path = tmp_path / "queue.xml"
+    path.write_text(
+        """<queue-export>
+        <step time="0">
+          <lanes>
+            <lane id="a" queueing_time="2.0" queueing_length="1.0"
+                  queueing_length_experimental="4.0"/>
+            <lane id="b" queueing_time="4.0" queueing_length="3.0"
+                  queueing_length_experimental="8.0"/>
+          </lanes>
+        </step>
+        </queue-export>""",
+        encoding="utf-8",
+    )
+    out = parse_queue(path)
+    assert out["aql_m"] == 2.0
+    assert out["aql_m_exp"] == 6.0
+    assert out["queue_time_mean"] == 3.0
