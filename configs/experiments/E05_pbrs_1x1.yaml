@@ -1,0 +1,38 @@
+# E05: CoTV + frozen GA-ACP PBRS only (1x1).
+# Lookahead is deliberately OFF during training so PPO log-probs stay valid.
+id: E05
+name: cotv_pfcc_pbrs_1x1
+hypothesis: "Prediction-based PBRS improves sample efficiency without changing actions during PPO training."
+scenario: CoTV_grid
+ray_name: CoTV_1x1grid
+seeds: [42, 43, 44]
+num_steps: 150
+workers: 15
+env_vars:
+  USE_ITS: "0"
+  PFCC: "1"
+  PFCC_CKPT: "checkpoints/ga_acp_1x1_resid_cal_s42_e60.pt"
+  PFCC_LOOKAHEAD: "0"
+  PFCC_PBRS: "1"
+  PFCC_GAMMA: "0.999"
+  PFCC_HISTORY: "24"
+  PFCC_FRAME_SKIP: "2"
+  PFCC_MIN_GREEN: "10"
+  PFCC_PHI_SCALE: "10.0"
+  PFCC_DEVICE: "cpu"
+model:
+  predictor: ga_acp
+  integration: pbrs
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "PBRS-only training; evaluate with PFCC_LOOKAHEAD=0/1 separately."

@@ -47,6 +47,7 @@ class PFCCWrapper:
         history_len: int = 24,
         frame_skip: int = 2,
         min_green_steps: int = 10,
+        phi_scale: float = 1.0,
     ):
         object.__setattr__(self, "env", env)
         if runtime is None:
@@ -68,6 +69,7 @@ class PFCCWrapper:
         self.history_len = int(history_len)
         self.frame_skip = max(1, int(frame_skip))
         self.min_green_steps = max(0, int(min_green_steps))
+        self.phi_scale = float(phi_scale)
         self._step_count = 0
         self._last_switch: dict = {}
         self._aids: list[str] = []
@@ -177,7 +179,7 @@ class PFCCWrapper:
         actions = np.repeat(
             action[None, None, :], self.runtime.config.horizon, axis=1
         )
-        return self.runtime.congestion_potential_per_tl(
+        return self.phi_scale * self.runtime.congestion_potential_per_tl(
             hist[None], actions
         )[0]
 

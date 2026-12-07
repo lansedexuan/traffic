@@ -338,6 +338,7 @@ def main() -> int:
                 history_len=int(os.getenv("PFCC_HISTORY", "24")),
                 frame_skip=int(os.getenv("PFCC_FRAME_SKIP", "2")),
                 min_green_steps=int(os.getenv("PFCC_MIN_GREEN", "10")),
+                phi_scale=float(os.getenv("PFCC_PHI_SCALE", "1.0")),
             )
         elif use_its:
             from flow.envs.multiagent.iTransformer import ITSPredictorWrapper
