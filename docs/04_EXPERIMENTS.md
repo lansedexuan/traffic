@@ -64,6 +64,28 @@
 
 > 硕士论文有 CoTV + FixedTime + MaxPressure + 预测变体，已足够支撑“控制性能”对比；不要把时间耗在旧 API 迁移上。
 
+### 2.4 Baseline 运行命令（P0 已可用）
+
+```bash
+# CoTV baseline（训练 + 自动登记）
+python scripts/run_experiment.py --config configs/experiments/E00_cotv_1x1.yaml --seed 42
+python scripts/run_experiment.py --config configs/experiments/E00_cotv_1x6.yaml --seed 42
+
+# FixedTime baseline（无需 checkpoint；cycle 建议扫 30/60/90s）
+USE_ITS=0 python scripts/evaluate.py \
+  --policy fixedtime --cycle-seconds 60 \
+  --scenario CoTV_grid --episodes 20 --seed-start 1001 \
+  --output-dir results/fixedtime_1x1_cycle60
+
+# 独立评估 CoTV checkpoint（从 Ray trial 目录取 checkpoint_*）
+USE_ITS=0 python scripts/evaluate.py \
+  --checkpoint ~/ray_results/CoTV_1x1grid/<trial>/checkpoint_000149 \
+  --scenario CoTV_grid --episodes 20 --seed-start 1001 \
+  --output-dir results/<run_id>/eval
+```
+
+> FixedTime 的 cycle 需在验证 seeds 上选一次，再在评估 seeds 上报告；不要用评估 seeds 调参。
+
 ---
 
 ## 3. 评估协议

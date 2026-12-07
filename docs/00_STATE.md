@@ -6,7 +6,7 @@
 ## 1. 一句话状态
 
 方案与文档体系已落地；**尚未开始 P0 代码修复**。当前处于“第 0 周：管线修复 + 基线可信化”的起点。
-当前分支 `main`，基线 commit `ebf1787`（初始提交，工作区仅新增文档/配置，未提交）。
+当前分支 `main`；P0 提交 `699f648`（工作树干净），上一基线 `ebf1787`。
 
 ## 2. 用户已确认的关键约束
 
@@ -44,9 +44,9 @@
 
 **下一步 3 件事（按顺序）**：
 
-1. **提交 P0 基线**（待用户确认；当前所有 run 标记 dirty）。
-2. 跑 **E00 CoTV baseline**：1×1 + 1×6，3 seeds（42/43/44），独立评估 20 episodes；产出第一版 `results/leaderboard.csv`。
-3. 实现 **FixedTime / MaxPressure** 独立评估，补齐 baseline；然后再进入 GA-ACP。
+1. [进行中] 跑 **E00 CoTV baseline**：1×1 seed 42 已启动（后台）；接着 43/44，再做 1×6 3 seeds；每次跑 20-episode 独立评估。
+2. 汇总第一版 `results/leaderboard.csv`（E00 1×1/1×6 mean±std），确认与上游 CoTV 量级一致。
+3. 实现 **FixedTime / MaxPressure** 独立评估，补齐 baseline；然后进入 GA-ACP（图+动作条件）。
 
 ## 5. 最近一次可信实验
 

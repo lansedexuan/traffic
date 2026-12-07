@@ -1,0 +1,54 @@
+"""Tests for the tolerant SUMO output parsing used by scripts/evaluate.py.
+
+SUMO keeps tripinfo/ssm files open while the process is alive, so the closing
+root tag may be missing when we parse. The parser must still extract complete
+per-vehicle entries.
+"""
+from pathlib import Path
+
+from scripts.evaluate import count_ttc_conflicts, parse_tripinfo
+
+
+TRIPINFO = """<?xml version="1.0" encoding="UTF-8"?>
+<tripinfos>
+  <tripinfo id="v0" depart="0" arrival="10" duration="10" routeLength="100"
+            timeLoss="2"><emissions fuel_abs="1000" CO2_abs="2500"/></tripinfo>
+  <tripinfo id="v1" depart="0" arrival="20" duration="20" routeLength="200"
+            timeLoss="4"><emissions fuel_abs="2000" CO2_abs="5000"/></tripinfo>
+</tripinfos>
+"""
+
+
+def test_parse_tripinfo_complete(tmp_path: Path):
+    path = tmp_path / "tripinfo.xml"
+    path.write_text(TRIPINFO, encoding="utf-8")
+    out = parse_tripinfo(path)
+    assert out["n"] == 2
+    assert out["att"] == 15.0
+    assert out["delay"] == 3.0
+    # fuel: 3000 ml over 300 m -> 1000 L/100km? 3000/(300/100)=1000
+    assert out["fuel_l100km"] == 1000.0
+    assert out["co2_g_per_km"] == 7500 / 300
+
+
+def test_parse_tripinfo_missing_closing_tag(tmp_path: Path):
+    path = tmp_path / "tripinfo_truncated.xml"
+    text = TRIPINFO.replace("</tripinfos>", "")
+    path.write_text(text, encoding="utf-8")
+    out = parse_tripinfo(path)
+    assert out["n"] == 2
+    assert out["att"] == 15.0
+
+
+def test_count_ttc_from_partial_ssm(tmp_path: Path):
+    path = tmp_path / "ssm.xml"
+    path.write_text(
+        """<SSMLog>
+        <conflict ego="v0"><TTCSpan values="NA 1.5 5.0"/></conflict>
+        <conflict ego="v1"><TTCSpan values="2.9 10.0"/></conflict>
+        """,
+        encoding="utf-8",
+    )
+    # 1.5 + 2.9 are <= 3.0
+    assert count_ttc_conflicts(path, threshold=3.0) == 2
+    assert count_ttc_conflicts(path, threshold=6.0) == 3

@@ -194,7 +194,13 @@ def _strip_action(out):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Deterministic CoTV evaluation.")
-    parser.add_argument("--checkpoint", required=True, help="Ray checkpoint directory")
+    parser.add_argument("--checkpoint", default=None,
+                        help="Ray checkpoint directory (required for --policy checkpoint)")
+    parser.add_argument("--policy", choices=["checkpoint", "fixedtime"],
+                        default="checkpoint",
+                        help="checkpoint policy or fixed-time baseline")
+    parser.add_argument("--cycle-seconds", type=float, default=60.0,
+                        help="fixed-time cycle length in seconds (half per phase)")
     parser.add_argument("--scenario", required=True, help="exp config name or dotted path")
     parser.add_argument("--episodes", type=int, default=10)
     parser.add_argument("--seed-start", type=int, default=1001)
@@ -205,10 +211,15 @@ def main() -> int:
     parser.add_argument("--no-ttc", action="store_true", help="skip SSM parsing")
     args = parser.parse_args()
 
-    checkpoint = Path(args.checkpoint).expanduser().resolve()
-    if not checkpoint.exists():
-        print(f"[ERROR] checkpoint not found: {checkpoint}")
-        return 2
+    checkpoint = None
+    if args.policy == "checkpoint":
+        if not args.checkpoint:
+            print("[ERROR] --checkpoint is required for --policy checkpoint")
+            return 2
+        checkpoint = Path(args.checkpoint).expanduser().resolve()
+        if not checkpoint.exists():
+            print(f"[ERROR] checkpoint not found: {checkpoint}")
+            return 2
 
     flow_params = load_flow_params(args.scenario)
     scenario = flow_params.get("exp_tag", Path(args.scenario).stem)
@@ -261,36 +272,42 @@ def main() -> int:
     # rollout workers (and therefore avoids re-registering the env in 15
     # separate processes). `Policy.from_checkpoint` restores the exact policy
     # objects, including observation/action spaces and custom models.
-    from ray.rllib.policy.policy import Policy
+    policy_tl = None
+    policy_cav = None
 
-    try:
-        from flow.envs.multiagent.its_two_branch_model import (
-            register_its_two_branch_model,
-        )
-        register_its_two_branch_model()
-    except Exception:
-        pass
+    if args.policy == "checkpoint":
+        from ray.rllib.policy.policy import Policy
 
-    try:
-        policies = Policy.from_checkpoint(
-            str(checkpoint), policy_ids=["tl", "cav"]
-        )
-    except Exception:
-        policies = Policy.from_checkpoint(str(checkpoint))
-    if not isinstance(policies, dict):
-        policies = {"default_policy": policies}
+        try:
+            from flow.envs.multiagent.its_two_branch_model import (
+                register_its_two_branch_model,
+            )
+            register_its_two_branch_model()
+        except Exception:
+            pass
 
-    policy_ids = list(policies.keys())
-    print(f"[eval] checkpoint policies: {policy_ids}")
+        try:
+            policies = Policy.from_checkpoint(
+                str(checkpoint), policy_ids=["tl", "cav"]
+            )
+        except Exception:
+            policies = Policy.from_checkpoint(str(checkpoint))
+        if not isinstance(policies, dict):
+            policies = {"default_policy": policies}
 
-    def _pick_policy(*names):
-        for n in names:
-            if n in policies:
-                return policies[n]
-        return next(iter(policies.values()))
+        policy_ids = list(policies.keys())
+        print(f"[eval] checkpoint policies: {policy_ids}")
 
-    policy_tl = _pick_policy("tl", "default_policy")
-    policy_cav = _pick_policy("cav", "default_policy")
+        def _pick_policy(*names):
+            for n in names:
+                if n in policies:
+                    return policies[n]
+            return next(iter(policies.values()))
+
+        policy_tl = _pick_policy("tl", "default_policy")
+        policy_cav = _pick_policy("cav", "default_policy")
+    else:
+        print(f"[eval] fixed-time baseline: cycle={args.cycle_seconds}s")
 
     per_episode = []
     max_steps = args.max_steps or (horizon + 5)
@@ -307,7 +324,7 @@ def main() -> int:
             ret = env.reset(seed=seed)
             obs = ret[0] if isinstance(ret, tuple) else ret
 
-            if ep == 0:
+            if ep == 0 and args.policy == "checkpoint":
                 try:
                     env_obs = (
                         env.observation_space.shape[0]
@@ -327,20 +344,34 @@ def main() -> int:
             except Exception:
                 tl_ids = set(k for k in obs if "center" in str(k))
 
+            tl_timer = {aid: 0 for aid in tl_ids}
+            half_cycle = max(1, int(args.cycle_seconds / 2.0))
+
             steps = 0
             done_all = False
             while not done_all and steps < max_steps:
                 steps += 1
                 actions = {}
-                for aid, ob in obs.items():
-                    if aid == "__all__":
-                        continue
-                    policy = policy_tl if aid in tl_ids else policy_cav
-                    actions[aid] = _strip_action(
-                        policy.compute_single_action(
-                            np.asarray(ob, dtype=np.float32), explore=False
+                if args.policy == "fixedtime":
+                    for aid in obs:
+                        if aid == "__all__":
+                            continue
+                        if aid in tl_ids:
+                            switch = 1 if tl_timer.get(aid, 0) >= half_cycle else 0
+                            tl_timer[aid] = 0 if switch else tl_timer.get(aid, 0) + 1
+                            actions[aid] = switch
+                        else:
+                            actions[aid] = np.zeros(1, dtype=np.float32)
+                else:
+                    for aid, ob in obs.items():
+                        if aid == "__all__":
+                            continue
+                        policy = policy_tl if aid in tl_ids else policy_cav
+                        actions[aid] = _strip_action(
+                            policy.compute_single_action(
+                                np.asarray(ob, dtype=np.float32), explore=False
+                            )
                         )
-                    )
 
                 ret = env.step(actions)
                 if len(ret) == 4:
@@ -358,10 +389,23 @@ def main() -> int:
         finally:
             env.close()
 
-        # Files are complete after env.close(); parse only files created by the
-        # seeded episode (exclude the wrapper's probe reset).
-        files = [p for p in ep_dir.iterdir() if p.is_file() and p not in before]
-        if not files:
+        # Files are complete after env.close(); prefer files created by the
+        # seeded episode (exclude the wrapper's probe reset). If no new
+        # tripinfo appears (fixed-time env writes at creation), fall back to
+        # the largest file in the episode dir.
+        deadline = time.time() + 5.0
+        new_files = []
+        while time.time() < deadline:
+            new_files = [
+                p for p in ep_dir.iterdir() if p.is_file() and p not in before
+            ]
+            if any(p.name.endswith("-tripinfo.xml") for p in new_files):
+                break
+            time.sleep(0.2)
+
+        if any(p.name.endswith("-tripinfo.xml") for p in new_files):
+            files = new_files
+        else:
             files = [p for p in ep_dir.iterdir() if p.is_file()]
         trip_path = _pick_largest(files, "-tripinfo.xml")
         ssm_path = _pick_largest(files, "-ssm.xml")
@@ -410,7 +454,9 @@ def main() -> int:
             )
 
     summary = dict(
-        checkpoint=str(checkpoint),
+        checkpoint=str(checkpoint) if checkpoint is not None else None,
+        policy=args.policy,
+        cycle_seconds=args.cycle_seconds if args.policy == "fixedtime" else None,
         scenario=scenario,
         use_its=use_its,
         its_ckpt=os.getenv("ITS_CKPT", ""),
