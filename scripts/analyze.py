@@ -14,6 +14,8 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
+import statistics
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,10 +41,21 @@ def _fmt(v):
         return str(v)
 
 
+def _parse_run(name: str):
+    """Parse ``E00__...__s43__...`` -> (exp_id, seed)."""
+    m = re.match(r"^(E\d+)__.*__s(\d+)__", name)
+    if not m:
+        return "", None
+    return m.group(1), int(m.group(2))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build evaluation leaderboard.")
     parser.add_argument("--results-dir", default=str(ROOT / "results"))
     parser.add_argument("--out", default=str(ROOT / "results" / "leaderboard.csv"))
+    parser.add_argument("--aggregate", action="store_true",
+                        help="aggregate across training seeds (mean±std of seed means)")
+    parser.add_argument("--aggregate-out", default=str(ROOT / "results" / "seed_summary.csv"))
     args = parser.parse_args()
 
     results_dir = Path(args.results_dir)
@@ -62,8 +75,11 @@ def main() -> int:
         run_name = path.parent.name
         if run_name == "eval":
             run_name = path.parent.parent.name
+        exp_id, train_seed = _parse_run(run_name)
         row = {
             "run": run_name,
+            "exp_id": exp_id,
+            "seed": train_seed,
             "policy": data.get("policy", "checkpoint"),
             "scenario": data.get("scenario", ""),
             "episodes": data.get("episodes", ""),
@@ -80,7 +96,7 @@ def main() -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     fieldnames = (
-        ["run", "policy", "scenario", "episodes", "checkpoint"]
+        ["run", "exp_id", "seed", "policy", "scenario", "episodes", "checkpoint"]
         + [f"{k}_{s}" for k in METRIC_KEYS for s in ("mean", "std")]
     )
     with open(out, "w", newline="", encoding="utf-8") as f:
@@ -102,6 +118,62 @@ def main() -> int:
             f"{_fmt(delay_val):>10s} {_fmt(r.get('att_mean')):>10s} "
             f"{_fmt(r.get('ttc_lt3_per_veh_km_mean')):>10s} {_fmt(r.get('n_mean')):>6s}"
         )
+
+    if args.aggregate:
+        groups = {}
+        for r in rows:
+            key = (r.get("exp_id") or r["run"], r["scenario"], r["policy"])
+            groups.setdefault(key, []).append(r)
+        summary_rows = []
+        for (exp_id, scenario, policy), group in sorted(groups.items()):
+            outrow = {
+                "exp_id": exp_id,
+                "scenario": scenario,
+                "policy": policy,
+                "n_seeds": len(group),
+                "seeds": ",".join(str(r["seed"]) for r in group if r["seed"] is not None),
+            }
+            for k in METRIC_KEYS:
+                vals = [
+                    r[f"{k}_mean"] for r in group
+                    if r.get(f"{k}_mean") is not None
+                ]
+                if vals:
+                    outrow[f"{k}_mean"] = sum(vals) / len(vals)
+                    outrow[f"{k}_std"] = (
+                        statistics.stdev(vals) if len(vals) > 1 else 0.0
+                    )
+                else:
+                    outrow[f"{k}_mean"] = None
+                    outrow[f"{k}_std"] = None
+            outrow["runs"] = ",".join(r["run"] for r in group)
+            summary_rows.append(outrow)
+
+        agg_out = Path(args.aggregate_out)
+        agg_out.parent.mkdir(parents=True, exist_ok=True)
+        agg_fields = (
+            ["exp_id", "scenario", "policy", "n_seeds", "seeds"]
+            + [f"{k}_{s}" for k in METRIC_KEYS for s in ("mean", "std")]
+            + ["runs"]
+        )
+        with open(agg_out, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=agg_fields)
+            writer.writeheader()
+            for row in summary_rows:
+                writer.writerow({k: _fmt(row.get(k)) for k in agg_fields})
+
+        print("\n=== Seed aggregate (mean of per-seed means ± std across seeds) ===")
+        print(f"{'exp':6s} {'scenario':14s} {'policy':10s} {'seeds':5s} {'delay_p':>18s} {'att':>18s} {'ttc/km':>18s}")
+        for r in summary_rows:
+            def pm(k):
+                m, s = r.get(f"{k}_mean"), r.get(f"{k}_std")
+                return f"{m:.3f}±{s:.3f}" if m is not None else "-"
+            print(
+                f"{str(r['exp_id']):6s} {str(r['scenario']):14s} {str(r['policy']):10s} "
+                f"{str(r['n_seeds']):5s} {pm('delay_paper'):>18s} {pm('att'):>18s} "
+                f"{pm('ttc_lt3_per_veh_km'):>18s}"
+            )
+        print(f"\n[analyze] seed aggregate -> {agg_out}")
 
     print(f"\n[analyze] {len(rows)} summaries -> {out}")
     return 0
