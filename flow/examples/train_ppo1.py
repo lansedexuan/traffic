@@ -153,8 +153,9 @@ def setup_exps_rllib(flow_params,
     #train_batch_size 必须是 num_rollout_workers * num_envs_per_worker * rollout_fragment_length 的整数倍（或在 ±10% 内
     #config["train_batch_size"] = 36000 # horizon * n_rollouts # 720*15
     config["rollout_fragment_length"] = 720
-    # 1(Worker) * 15(Env) * 720 = 10800
-    config["train_batch_size"] = 10800
+    # Must be a multiple of num_workers * rollout_fragment_length.
+    # 15 workers -> 10800 (same as before); 13 workers -> 9360.
+    config["train_batch_size"] = int(n_cpus) * int(config["rollout_fragment_length"])
     config["sgd_minibatch_size"] = 4096  # ≤ train_batch_size 即可
 
     # 1×1
