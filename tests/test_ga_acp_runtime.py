@@ -32,6 +32,8 @@ def test_runtime_predict_and_potential(tmp_path):
     pot = rt.congestion_potential(X[:4], A[:4])
     assert pot.shape == (4,)
     assert np.isfinite(pot).all()
+    per_tl = rt.congestion_potential_per_tl(X[:4], A[:4])
+    assert per_tl.shape == (4, 2)
 
     # A single history without batch dim is accepted.
     mean1, _ = rt.predict(X[0], A[0])

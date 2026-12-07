@@ -77,22 +77,24 @@ class GAACPRuntime:
             for a in range(n_tl) for e in range(n_edges)
         ]
 
-    def congestion_potential(
+    def _queue_series(self, mean: np.ndarray) -> np.ndarray:
+        """Mean predicted queue as ``[B,H,n_tl]``."""
+        q = mean[:, :, self.queue_indices()]  # [B,H,n_tl*n_edges]
+        n_tl = self.config.n_tl
+        n_edges = max(1, self.config.c_per_tl // 4)
+        return q.reshape(q.shape[0], q.shape[1], n_tl, n_edges).mean(axis=-1)
+
+    def congestion_potential_per_tl(
         self,
         x: np.ndarray,
         actions: Optional[np.ndarray] = None,
         horizon_weights: Optional[np.ndarray] = None,
     ) -> np.ndarray:
-        """PBRS potential ``-weighted mean predicted queue`` per sample.
-
-        Returns shape ``[B]``.  It is a function of the state only when the
-        caller supplies a state-determined reference action (e.g. hold the
-        current phase and zero CAV acceleration).
-        """
+        """PBRS potential per TL: ``-weighted mean predicted queue``, [B,n_tl]."""
         mean, _ = self.predict(x, actions)
-        q = mean[:, :, self.queue_indices()]  # [B,H,n_queue]
+        q = self._queue_series(mean)  # [B,H,n_tl]
         if horizon_weights is None:
-            score = q.mean(axis=(1, 2))
+            score = q.mean(axis=1)
         else:
             w = np.asarray(horizon_weights, dtype=np.float32)
             if w.shape != (self.config.horizon,):
@@ -101,5 +103,15 @@ class GAACPRuntime:
                     f"({self.config.horizon},)"
                 )
             w = w / max(float(w.sum()), 1e-12)
-            score = (q * w[None, :, None]).sum(axis=1).mean(axis=1)
+            score = (q * w[None, :, None]).sum(axis=1)
         return -score.astype(np.float32)
+
+    def congestion_potential(
+        self,
+        x: np.ndarray,
+        actions: Optional[np.ndarray] = None,
+        horizon_weights: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
+        """Global PBRS potential (mean over TLs), shape ``[B]``."""
+        per_tl = self.congestion_potential_per_tl(x, actions, horizon_weights)
+        return per_tl.mean(axis=1).astype(np.float32)
