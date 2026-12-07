@@ -119,7 +119,7 @@
 
 **后续（2026-12-07 15:50）**
 
-- 已提交 P0：`699f648`（57 files, +4835/-219）；工作树干净。
+- 已提交 P0：`5e3f383..8c418bd`（提交描述已改为中文）；工作树干净。
 - 已后台启动正式 baseline：`configs/experiments/E00_cotv_1x1.yaml --seed 42`（150 iterations）。
 - 预计 ~20–30 分钟；完成后跑 `scripts/evaluate.py --episodes 20`，再启动 seed 43/44。
 

@@ -10,7 +10,7 @@
   "config": "configs/experiments/E00_cotv_1x1.yaml",
   "config_sha256": "c92c7ed1f713d2bf273c94f1e35aeacf64d766c689811e1dcee92a875ce5a7c3",
   "git": {
-    "sha": "0450f9215af27d27200fd12aec8a018116a1ace5",
+    "sha": "ef0fce97f96ad7f8e566ef8c5d978a5a9310cd5e",
     "branch": "main",
     "dirty": false,
     "status": [],

@@ -24,10 +24,12 @@ main                 稳定、可跑、论文可用；每次合并前跑 smoke t
 
 ## 2. 提交规范
 
-```
-<type>(<scope>): <subject>
+**语言规范：提交描述一律用中文；专有名词保留英文**（P0/P1、CoTV、baseline、FixedTime、checkpoint、SUMO、Ray、GA-ACP、PFCC 等）。
 
-<body: 为什么、假设、run_id、配置>
+```
+<type>(<scope>): <中文 subject>
+
+<body: 为什么、假设、run_id、配置；中文>
 ```
 
 | type | 用途 |

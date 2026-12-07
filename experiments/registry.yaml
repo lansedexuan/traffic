@@ -36,7 +36,7 @@
   scenario: CoTV_grid
   method: none
   seed: 42
-  git_sha: 0450f9215af27d27200fd12aec8a018116a1ace5
+  git_sha: ef0fce97f96ad7f8e566ef8c5d978a5a9310cd5e
   git_branch: main
   dirty: false
   config: configs/experiments/E00_cotv_1x1.yaml
