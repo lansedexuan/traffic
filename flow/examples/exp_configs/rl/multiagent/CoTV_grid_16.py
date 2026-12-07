@@ -12,6 +12,15 @@ from flow.controllers import RLController
 # from ray.tune.registry import register_env
 from flow.utils.registry import make_create_env
 
+# Research package lives in <repo>/src; Ray workers import this config
+# without train_ppo1's sys.path setup.
+import sys
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__),
+                                     "..", "..", "..", "..", ".."))
+_SRC = os.path.join(_ROOT, "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
+
 # Experiment parameters
 N_ROLLOUTS = 15 #18  # number of rollouts per training iteration
 N_CPUS = 15 #18  # number of parallel workers
