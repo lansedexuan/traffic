@@ -108,10 +108,12 @@ def _calibrate_residual_scale(pred: np.ndarray, target: np.ndarray,
 def _metrics(
     pred: np.ndarray, target: np.ndarray, last_hist: np.ndarray,
     c_per_agent: Optional[int] = None,
+    quantiles: Optional[np.ndarray] = None,
 ) -> dict:
     """Per-horizon and per-variable metrics in original scale.
 
-    pred/target: [N,H,C]; last_hist: [N,C].
+    pred/target: [N,H,C]; last_hist: [N,C];
+    quantiles: optional [N,H,C,Q] (sorted) in original scale.
     """
     n, h, c = target.shape
     per_h = []
@@ -125,8 +127,16 @@ def _metrics(
         smape = float(
             np.mean(2 * np.abs(yp - yt) / (np.abs(yt) + np.abs(yp) + 1e-6)) * 100
         )
-        per_h.append(dict(horizon=hh + 1, mae=mae, rmse=rmse,
-                          smape=smape, persistence_mae=mae_p, skill=skill))
+        rec = dict(horizon=hh + 1, mae=mae, rmse=rmse,
+                   smape=smape, persistence_mae=mae_p, skill=skill)
+        if quantiles is not None:
+            q = quantiles[:, hh, :, :]
+            lo = q[..., 0]
+            hi = q[..., -1]
+            rec["coverage"] = float(np.mean((target[:, hh, :] >= lo)
+                                            & (target[:, hh, :] <= hi)))
+            rec["interval_width"] = float(np.mean(hi - lo))
+        per_h.append(rec)
     # per-variable (pooled over horizons), using the collector channel layout
     per_v = []
     names = ["density", "speed", "queue", "dist"]
@@ -138,8 +148,14 @@ def _metrics(
         per_v.append(dict(variable=name,
                           mae=float(np.mean(np.abs(yp - yt))),
                           rmse=float(math.sqrt(np.mean((yp - yt) ** 2)))))
-    return dict(per_horizon=per_h, per_variable=per_v,
-                overall_mae=float(np.mean(np.abs(pred - target))))
+    out = dict(per_horizon=per_h, per_variable=per_v,
+               overall_mae=float(np.mean(np.abs(pred - target))))
+    if quantiles is not None:
+        lo = quantiles[..., 0]
+        hi = quantiles[..., -1]
+        out["coverage"] = float(np.mean((target >= lo) & (target <= hi)))
+        out["interval_width"] = float(np.mean(hi - lo))
+    return out
 
 
 def _split_masks(n: int, val_frac: float,
@@ -365,12 +381,18 @@ def evaluate_ga_acp(
         A = (A - a_norm["mean"]) / a_norm["std"]
     Xn = (X - mean) / std
     preds = []
+    qs = []
     with torch.no_grad():
         for i in range(0, N, batch_size):
             xb = torch.from_numpy(Xn[i:i + batch_size]).to(device)
             ab = torch.from_numpy(A[i:i + batch_size]).to(device)
-            preds.append(model(xb, ab).mean.cpu().numpy())
+            out = model(xb, ab)
+            preds.append(out.mean.cpu().numpy())
+            qs.append(out.quantiles.cpu().numpy())
     pred = np.concatenate(preds, axis=0) * std + mean
+    quantiles = (np.concatenate(qs, axis=0)
+                 * std[None, None, :, None]
+                 + mean[None, None, :, None])
     base = X[:, -1, :]
     scale = payload.get("residual_scale")
     if scale is not None:
@@ -378,7 +400,7 @@ def evaluate_ga_acp(
             pred, base, np.asarray(scale, dtype=np.float32),
             C, meta.get("C_per_agent"),
         )
-    m = _metrics(pred, Y, base, meta.get("C_per_agent"))
+    m = _metrics(pred, Y, base, meta.get("C_per_agent"), quantiles=quantiles)
     m["n"] = int(N)
     m["split"] = split
     return m

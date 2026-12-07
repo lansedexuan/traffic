@@ -32,14 +32,18 @@ from cotvts.predictors.train import (  # noqa: E402
 
 def _print_metrics(m: dict) -> None:
     print("\n=== GA-ACP per-horizon ===")
-    print(f"{'h':>3s} {'MAE':>10s} {'RMSE':>10s} {'sMAPE':>8s} {'persist':>10s} {'skill':>8s}")
+    print(f"{'h':>3s} {'MAE':>10s} {'RMSE':>10s} {'sMAPE':>8s} {'persist':>10s} {'skill':>8s} {'cover':>7s}")
     for r in m.get("per_horizon", []):
+        cov = f"{r['coverage']:.3f}" if "coverage" in r else "  -  "
         print(f"{r['horizon']:3d} {r['mae']:10.4f} {r['rmse']:10.4f} "
-              f"{r['smape']:7.2f}% {r['persistence_mae']:10.4f} {r['skill']:+8.3f}")
+              f"{r['smape']:7.2f}% {r['persistence_mae']:10.4f} {r['skill']:+8.3f} {cov:>7s}")
     print("\n=== per-variable ===")
     for r in m.get("per_variable", []):
         print(f"{r['variable']:8s} MAE={r['mae']:.4f} RMSE={r['rmse']:.4f}")
     print(f"overall MAE={m.get('overall_mae'):.4f}")
+    if "coverage" in m:
+        print(f"central interval coverage={m['coverage']:.4f}, "
+              f"width={m['interval_width']:.4f}")
 
 
 def main() -> int:
