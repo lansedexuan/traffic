@@ -345,13 +345,20 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
     num_local_edges, tl_ids, seed.
     """
     random.seed(seed)
-    os.environ.setdefault("SUMO_SEED", str(int(seed) * 1000))
+    np.random.seed(seed)
+    # The CLI seed must control traffic, not a stale parent-shell SUMO_SEED.
+    os.environ["SUMO_SEED"] = str(int(seed) * 1000)
     flow_params = _load_flow_params_from_any(exp_config)
     print("[collect] make_create_env ...", time.strftime("%H:%M:%S"))
     create_env, _ = make_create_env(params=flow_params, version=0)
     print("[collect] creating env ...", time.strftime("%H:%M:%S"))
     t0 = time.time()
     env = create_env()
+    # Sample actions from a seeded RNG so a dataset is reproducible.
+    for space_name in ("action_space_tl", "action_space_av"):
+        space = getattr(env, space_name, None)
+        if space is not None:
+            space.seed(int(seed))
     print(f"[collect] env created in {time.time() - t0:.2f}s")
 
     trajectories = []

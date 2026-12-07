@@ -183,6 +183,13 @@ def train_ga_acp(
     Xva_n = (Xva - mean) / std
     Yva_n = (Yva - mean) / std
 
+    # Actions mix binary TL switches and continuous CAV acceleration; normalize
+    # per action dimension so the action encoder sees comparable scales.
+    a_mean = Atr.reshape(-1, Atr.shape[-1]).mean(axis=0)
+    a_std = Atr.reshape(-1, Atr.shape[-1]).std(axis=0) + 1e-6
+    Atr_n = (Atr - a_mean) / a_std
+    Ava_n = (Ava - a_mean) / a_std
+
     cfg = GAACPConfig(
         input_dim=C, past_len=L, horizon=H, n_tl=n_tl, c_per_tl=c_per_tl,
         n_actions=n_actions, d_model=d_model, n_heads=n_heads,
@@ -194,7 +201,7 @@ def train_ga_acp(
 
     ds = TensorDataset(
         torch.from_numpy(Xtr_n), torch.from_numpy(Ytr_n),
-        torch.from_numpy(Atr),
+        torch.from_numpy(Atr_n),
     )
     dl = DataLoader(ds, batch_size=batch_size, shuffle=True, drop_last=False)
 
@@ -224,7 +231,7 @@ def train_ga_acp(
         with torch.no_grad():
             for i in range(0, len(Xva), batch_size):
                 xb = torch.from_numpy(Xva_n[i:i + batch_size]).to(device)
-                ab = torch.from_numpy(Ava[i:i + batch_size]).to(device)
+                ab = torch.from_numpy(Ava_n[i:i + batch_size]).to(device)
                 preds.append(model(xb, ab).mean.cpu().numpy())
         pred = np.concatenate(preds, axis=0) if preds else np.zeros_like(Yva)
         pred = pred * std + mean
@@ -246,6 +253,7 @@ def train_ga_acp(
         "config": asdict(cfg),
         "state_dict": model.state_dict(),
         "norm": {"mean": mean, "std": std},
+        "action_norm": {"mean": a_mean, "std": a_std},
         "meta": meta,
         "val_frac": val_frac,
         "val_metrics": best_metrics if best_metrics is not None else m,
@@ -285,6 +293,9 @@ def evaluate_ga_acp(
     if len(X) == 0:
         raise ValueError(f"split={split!r} selected no samples")
     N = len(X)
+    a_norm = payload.get("action_norm")
+    if a_norm is not None:
+        A = (A - a_norm["mean"]) / a_norm["std"]
     Xn = (X - mean) / std
     preds = []
     with torch.no_grad():
