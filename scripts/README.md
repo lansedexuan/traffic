@@ -6,7 +6,7 @@
 | `evaluate.py` | **已实现（P0）** | 独立评估：`explore=False`、固定 seeds、逐 episode env、tripinfo/SSM → mean±std |
 | `collect_dataset.py` | 待迁移 | 采集预测数据（从 `evaluation/its_offline_predictor.py` 迁移） |
 | `train_predictor.py` | 待迁移 | 训练 GA-ACP/iTransformer |
-| `analyze.py` | 待实现 | 读 registry/results，生成 leaderboard/统计/图 |
+| `analyze.py` | **已实现（P0）** | 扫描 `results/**/eval_summary.json` → `results/leaderboard.csv` |
 | `register_run.py` | 可选 | 手工补登记（runner 已自动登记） |
 
 ## run_experiment.py
