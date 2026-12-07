@@ -1,0 +1,35 @@
+# E2: frozen unconditional iTransformer concat, 1x6 grid.
+# NOTE: legacy ckpt trained on buggy windows; pipeline validation only.
+id: E02
+name: frozen_itrans_obs_1x6
+hypothesis: "Frozen iTransformer prediction concatenated to TL obs can be evaluated reproducibly."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42, 43, 44]
+num_steps: 150
+env_vars:
+  USE_ITS: "1"
+  ITS_USE_AUG_OBS: "1"
+  ITS_CKPT: "checkpoints/its_offline/CoTV_1x6grid.pt"
+  ITS_H_USED: "1"
+  ITS_C_PER_AGENT: "16"
+  ITS_TRAIN_PRED: "0"
+  ITS_USE_SHAPING: "0"
+  ITS_SHAPING_ALPHA: "0.0"
+  ITS_VERBOSE: "1"
+model:
+  predictor: itransformer
+  integration: obs
+  two_branch: true
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "Legacy ckpt; retrain predictor after P0-1 before using as a paper result."

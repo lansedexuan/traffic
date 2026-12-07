@@ -195,6 +195,61 @@ def default_extractor(ob: np.ndarray, C: int) -> np.ndarray:
     out[:ob.size] = ob
     return out
 
+
+def apply_predictor_ckpt(net, revin, ckpt_state, strict: bool = True):
+    """Apply a saved predictor checkpoint to ``net`` and ``revin``.
+
+    P0-2 fix: the old wrapper used ``state.get("model", state)`` +
+    ``strict=False``, so every weight was silently skipped because the offline
+    trainer saves ``{"net_state": ..., "revin_state": ..., "meta": ...}``.
+
+    Parameters
+    ----------
+    net : ITransformer
+    revin : RevIN | None
+        If None, only the network weights are loaded (used before RevIN is
+        constructed). If provided, both states must be present.
+    ckpt_state : dict
+        Either the full checkpoint dict or a raw state_dict.
+    strict : bool
+        Must stay True for research runs. False is only for debugging.
+
+    Returns
+    -------
+    dict
+        The checkpoint metadata (empty for raw state_dicts).
+    """
+    if not isinstance(ckpt_state, dict):
+        raise TypeError(f"checkpoint must be a dict, got {type(ckpt_state)}")
+
+    if "net_state" in ckpt_state:
+        net_state = ckpt_state["net_state"]
+    elif "model" in ckpt_state:
+        net_state = ckpt_state["model"]
+    else:
+        net_state = ckpt_state
+
+    meta = ckpt_state.get("meta", {}) or {}
+    ckpt_C = meta.get("C")
+    if ckpt_C is not None and getattr(net, "C", None) is not None:
+        if int(ckpt_C) != int(net.C):
+            raise RuntimeError(
+                f"checkpoint C={ckpt_C} does not match model C={net.C}; "
+                "refusing to load a predictor trained for another scenario."
+            )
+
+    net.load_state_dict(net_state, strict=strict)
+
+    if revin is not None:
+        if "revin_state" not in ckpt_state:
+            raise RuntimeError(
+                "checkpoint has no 'revin_state'; cannot load RevIN strictly. "
+                "Re-train or re-save with the current trainer."
+            )
+        revin.load_state_dict(ckpt_state["revin_state"], strict=strict)
+
+    return meta
+
 # =========================================================
 # D. Wrapper：拼接预测、在线训练、动态增强 TL 观测
 # =========================================================
@@ -271,8 +326,9 @@ class ITSPredictorWrapper(MultiAgentEnv):
             raise RuntimeError(f"[ITS] env.reset() failed in ITSPredictorWrapper.__init__: {e}")
 
         all_keys = sorted(list(obs0.keys()))
-        tl_keys = [k for k in all_keys if "." not in k]
-        self._aids = tl_keys if tl_keys else all_keys
+        self._aids = self._resolve_tl_ids(obs0)
+        if not self._aids:
+            self._aids = all_keys
         num_tl = len(self._aids) if len(self._aids) > 0 else 1
 
         # 每个 TL 的预测特征维度 & 所有 TL 展平后的总维度
@@ -298,7 +354,7 @@ class ITSPredictorWrapper(MultiAgentEnv):
             dropout=0.1
         ).to(self.device)
 
-        # ====== 新增：加载离线预训练 ckpt ======
+        # ====== 加载离线预训练 ckpt（P0-2：strict=True，加载 RevIN）======
         # 允许：
         #  1) 构造函数直接传 ckpt_path
         #  2) 或者通过环境变量 ITS_CKPT 传入
@@ -306,11 +362,10 @@ class ITSPredictorWrapper(MultiAgentEnv):
             ckpt_env = os.getenv("ITS_CKPT", "").strip()
             ckpt_path = ckpt_env or None
 
+        ckpt_state = None
         self._loaded_from_ckpt = False
         if ckpt_path is not None and os.path.isfile(ckpt_path):
-            state = torch.load(ckpt_path, map_location=self.device)
-            sd = state.get("model", state)  # 兼容直接保存 state_dict 的情况
-            self.net.load_state_dict(sd, strict=False)
+            ckpt_state = torch.load(ckpt_path, map_location=self.device)
             self._loaded_from_ckpt = True
             if self.verbose:
                 print(f"[ITS] Loaded offline predictor ckpt from: {ckpt_path}")
@@ -318,8 +373,17 @@ class ITSPredictorWrapper(MultiAgentEnv):
             if self.verbose and ckpt_path is not None:
                 print(f"[ITS][WARN] ckpt not found: {ckpt_path}, use random init.")
 
-        # 之后再切到 train 模式
-        self.net.train()
+        # RevIN 必须在加载 revin_state 之前创建；同时把它的 affine 参数纳入优化器
+        self.revin = RevIN(self.C_total).to(self.device)
+        if ckpt_state is not None:
+            apply_predictor_ckpt(self.net, self.revin, ckpt_state, strict=True)
+
+        # 冻结 predictor 时必须 eval()，否则 dropout 会让推理结果随机；
+        # 在线训练时才 train()。
+        if self.train_pred:
+            self.net.train()
+        else:
+            self.net.eval()
 
         #学习率
         # ------- 固定学习率 + 指数衰减 -------
@@ -332,7 +396,7 @@ class ITSPredictorWrapper(MultiAgentEnv):
         self.base_lr = float(os.getenv("ITS_LR", str(default_lr)))
 
         self.opt = torch.optim.AdamW(
-            self.net.parameters(),
+            list(self.net.parameters()) + list(self.revin.parameters()),
             lr=self.base_lr,
             weight_decay=1e-5,
         )
@@ -346,9 +410,6 @@ class ITSPredictorWrapper(MultiAgentEnv):
         gamma = decay_factor ** (1.0 / decay_steps)  # 每次 opt.step() 后乘上的系数
 
         self.scheduler = ExponentialLR(self.opt, gamma=gamma)
-
-        # RevIN
-        self.revin = RevIN(self.C_total).to(self.device)
 
 
         # ---- 统一 loss.log：只由 logger worker 创建 / 写入 ----
@@ -417,13 +478,11 @@ class ITSPredictorWrapper(MultiAgentEnv):
             pass
 
         # ---- 输入缓冲 ----
+        # IMPORTANT (P0): _x_cpu must *share* memory with _x_np. The old code
+        # called .pin_memory(), which copies once at __init__ time (before the
+        # buffer is filled) and then never sees later writes -> NaN predictions.
         self._x_np = np.empty((1, self.L, self.C_total), np.float32)
         self._x_cpu = torch.from_numpy(self._x_np)
-        if self.device.startswith("cuda"):
-            try:
-                self._x_cpu = self._x_cpu.pin_memory()
-            except Exception:
-                pass
 
         # ---- 训练节奏 ----
         self.global_step = 0
@@ -541,40 +600,122 @@ class ITSPredictorWrapper(MultiAgentEnv):
             pass
 
     # =========================================================
-    #  从 SUMO 获取真实 16 维特征（每个 TL）
+    #  TL id 与边映射（P0-4：grid / SumoNetwork 兼容；固定车道顺序）
+    # =========================================================
+    def _resolve_tl_ids(self, obs) -> list:
+        """Return TL agent ids present in ``obs`` (grid and Dublin best-effort)."""
+        tl_ids = []
+        try:
+            tl_ids = [
+                str(t) for t in self.env.k.traffic_light.get_ids()
+                if str(t) in obs
+            ]
+        except Exception:
+            tl_ids = []
+        if not tl_ids:
+            tl_ids = sorted([str(k) for k in obs if "center" in str(k)])
+        if not tl_ids:
+            tl_ids = sorted([str(k) for k in obs if "." not in str(k)])
+        if not tl_ids:
+            tl_ids = sorted([str(k) for k in obs])
+        return tl_ids
+
+    def _build_tl_edge_map(self, tl_ids) -> dict:
+        """Map each TL to its incoming edges in a fixed network order."""
+        mapping = getattr(self.env, "mapping_inc", None)
+        if isinstance(mapping, dict):
+            raw = mapping
+        else:
+            nm = getattr(self.env.network, "node_mapping", None)
+            if isinstance(nm, dict):
+                raw = nm
+            elif isinstance(nm, (list, tuple)) and len(nm) > 0 and all(
+                isinstance(x, (list, tuple)) and len(x) == 2 for x in nm
+            ):
+                # TrafficLightGridNetwork.node_mapping -> [("center0", [edges]), ...]
+                raw = {k: v for k, v in nm}
+            elif isinstance(nm, (list, tuple)) and len(nm) == 4 and isinstance(nm[0], dict):
+                # SumoNetwork.node_mapping -> (mapping_inc, num_max, mapping_out, num_out_max)
+                raw = nm[0]
+            else:
+                raise RuntimeError(
+                    "Cannot interpret env.network.node_mapping for TL edge mapping; "
+                    "expected grid list, SumoNetwork 4-tuple, or dict."
+                )
+
+        try:
+            edge_set = set(self.env.k.network.get_edge_list())
+        except Exception:
+            edge_set = set()
+
+        def _normalize_edge(name):
+            name = str(name)
+            if not edge_set or name in edge_set:
+                return name
+            # SumoNetwork mapping_inc contains lane ids; strip the lane suffix.
+            candidate = name.rsplit("_", 1)[0]
+            return candidate if candidate in edge_set else name
+
+        edge_map = {}
+        for tl in tl_ids:
+            edges = raw.get(tl, raw.get(str(tl), []))
+            edge_map[str(tl)] = [_normalize_edge(e) for e in edges]
+
+        if not any(edge_map.values()):
+            raise RuntimeError(
+                f"TL edge map is empty for tl_ids={tl_ids}; check network.node_mapping."
+            )
+        return edge_map
+
+    # =========================================================
+    #  从 SUMO 获取真实特征（每个 TL）
     # =========================================================
     def _get_real_features(self) -> np.ndarray:
         Cpa = self._C_per_agent          # 每个 TL 的特征维度（例如 16）
-        L = self.env.num_local_edges     # 每个 TL 的进口道数
-        M = self.env.num_observed        # 每个进口道最多观察的车辆数
+        L = int(getattr(self, "_num_local_edges", 0) or 0)
+        if L <= 0:
+            L = int(getattr(self.env, "num_local_edges", 0) or 4)
+        if 4 * L > Cpa:
+            raise RuntimeError(
+                f"num_local_edges={L} needs C_per_agent >= {4 * L}, got {Cpa}. "
+                "Dublin/variable-length intersections need the P2 adapter; "
+                "refusing to silently truncate features."
+            )
+        M = int(getattr(self.env, "num_observed", 1))
+
+        edge_map = getattr(self, "_tl_edge_map", None)
+        if not edge_map:
+            edge_map = self._build_tl_edge_map(self._aids)
+            self._tl_edge_map = edge_map
 
         out = []
-
-        # 绝对排队判定阈值（米），可以根据你路段长度调
         queue_thresh_m = 10.0
 
         for aid in self._aids:
-            tl_id_num = int(aid.split("center")[1])
-            in_edges = self._node_mapping[tl_id_num][1][:L]
-
+            in_edges = edge_map.get(str(aid), [])[:L]
             lane_feats = []
 
             for edge in in_edges:
-                vehs = self.env.k.vehicle.get_ids_by_edge(edge)
-                edge_len = self.env.k.network.edge_length(edge)
+                try:
+                    vehs = self.env.k.vehicle.get_ids_by_edge(edge)
+                except Exception:
+                    vehs = []
 
-                # ---------- 1) density：直接用车数，不再除以 edge_len ----------
-                veh_count = len(vehs)
-                dens = float(veh_count)   # 例如 0, 3, 8 ...
+                try:
+                    edge_len = float(self.env.k.network.edge_length(edge))
+                except Exception:
+                    edge_len = 0.0
 
-                # ---------- 2) 最近 M 辆 ----------
+                dens = float(len(vehs))
+
+                # Closest to the intersection first (largest position).
                 vehs_sorted = sorted(
                     vehs,
-                    key=lambda vid: self.env.k.vehicle.get_position(vid)
+                    key=lambda vid: self.env.k.vehicle.get_position(vid),
+                    reverse=True,
                 )[:M]
 
-                # ---------- 3) 速度：直接用 SUMO 的 m/s ----------
-                if len(vehs_sorted) > 0:
+                if vehs_sorted:
                     speeds = [
                         self.env.k.vehicle.get_speed(vid)
                         for vid in vehs_sorted
@@ -583,42 +724,32 @@ class ITSPredictorWrapper(MultiAgentEnv):
                 else:
                     sp = 0.0
 
-                # ---------- 4) 剩余距离(米) + 排队车数 ----------
-                if len(vehs_sorted) > 0 and edge_len > 1e-6:
-                    # 剩余距离：edge_len - position，单位米
+                if vehs_sorted and edge_len > 1e-6:
                     dists = [
                         edge_len - self.env.k.vehicle.get_position(vid)
                         for vid in vehs_sorted
                     ]
-
-                    if len(dists) > 0:
-                        # 距离特征：用剩余距离的平均值（米）
-                        dist_mean = float(np.mean(dists))
-
-                        # 排队车数：剩余距离小于 queue_thresh_m 的车辆个数
-                        flags = (np.array(dists) < queue_thresh_m).astype(np.float32)
-                        queue_len = float(flags.sum())   # 直接车数，例如 0,2,5...
-                    else:
-                        dist_mean = edge_len   # 没算出来就给个最大剩余距离
-                        queue_len = 0.0
+                    dist_mean = float(np.mean(dists))
+                    flags = (np.asarray(dists) < queue_thresh_m).astype(np.float32)
+                    queue_len = float(flags.sum())
                 else:
                     dist_mean = edge_len if edge_len > 0 else 0.0
                     queue_len = 0.0
 
-                # dens: 车辆数
-                # sp:   m/s
-                # queue_len: 排队车数
-                # dist_mean: 剩余距离均值（米）
                 lane_feats.append((dens, sp, queue_len, dist_mean))
 
-            # 仍按 dens 排序，优先取密度高的 lane
-            lane_feats.sort(key=lambda x: x[0], reverse=True)
+            # Fixed-length padding; do NOT sort by density (token identity must
+            # stay aligned with the network order).
+            while len(lane_feats) < L:
+                lane_feats.append((0.0, 0.0, 0.0, 0.0))
 
             tl_vec = []
             for (dens, sp, q, dist) in lane_feats:
                 tl_vec += [dens, sp, q, dist]
 
-            tl_vec = np.array(tl_vec[:Cpa], dtype=np.float32)
+            if len(tl_vec) < Cpa:
+                tl_vec += [0.0] * (Cpa - len(tl_vec))
+            tl_vec = np.asarray(tl_vec[:Cpa], dtype=np.float32)
             out.append(tl_vec)
 
         feat = np.concatenate(out, axis=0).astype(np.float32)
@@ -631,9 +762,7 @@ class ITSPredictorWrapper(MultiAgentEnv):
     # =========================================================
     def _rebuild_aug_space(self, obs_dict: Dict[str, np.ndarray]):
         # 只根据当前 obs 更新一下 TL agent 列表，不再改空间形状
-        all_keys = sorted(list(obs_dict.keys()))
-        tl_keys = [k for k in all_keys if "." not in k]
-        self._aids = tl_keys if len(tl_keys) > 0 else all_keys
+        self._aids = self._resolve_tl_ids(obs_dict)
 
         if self.verbose:
             add_len = int(self.h_used * self._C_per_agent)
@@ -647,16 +776,15 @@ class ITSPredictorWrapper(MultiAgentEnv):
         ret = self.env.reset(seed=seed) if seed is not None else self.env.reset()
         raw_obs = ret[0] if isinstance(ret, tuple) else ret
 
-        # 固定 node_mapping
-        nm = getattr(self.env.network, "node_mapping", None)
-        if not hasattr(self, "_node_mapping"):
-            self._node_mapping = nm
-            # 不打印
-
         self._raw_obs = {k: np.asarray(v, np.float32) for k, v in raw_obs.items()}
 
-        # 识别 TL agents
-        self._aids = sorted([k for k in raw_obs.keys() if "." not in k]) or sorted(raw_obs.keys())
+        # 识别 TL agents，并建立固定的 TL→进口道映射（P0-4）
+        self._aids = self._resolve_tl_ids(raw_obs)
+        self._tl_edge_map = self._build_tl_edge_map(self._aids)
+        self._num_local_edges = int(
+            getattr(self.env, "num_local_edges", 0)
+            or max(len(v) for v in self._tl_edge_map.values())
+        )
 
         # 重建 obs_space
         self._rebuild_aug_space(raw_obs)
@@ -896,8 +1024,12 @@ class ITSPredictorWrapper(MultiAgentEnv):
                 pass
 
         else:
-            # 当 warmup 结束的那个时刻，给一个简单提示（只打印一次）
-            if self.verbose and (not self._warmup_announced) and (self.global_step >= self.warmup_steps):
+            # 只打印一次状态提示；冻结时不要误报“开始在线训练”。
+            if not self.train_pred:
+                if self.verbose and (not self._warmup_announced):
+                    print(f"[ITS] predictor frozen (ITS_TRAIN_PRED=0), step={self.global_step}.")
+                    self._warmup_announced = True
+            elif self.verbose and (not self._warmup_announced) and (self.global_step >= self.warmup_steps):
                 print(f"[ITS] warmup finished at step={self.global_step}, start online training.")
                 self._warmup_announced = True
 
@@ -1023,8 +1155,8 @@ class ITSPredictorWrapper(MultiAgentEnv):
                         weights = weights / weights.sum()
                         dens_future = float((dens_by_t * weights).sum())
 
-                        # 2. 只有密度惩罚 (Alpha建议调回 0.05)
-                        alpha = 0.05
+                        # 2. 密度惩罚：使用 __init__ 读取的 shaping_alpha（P0-8）
+                        alpha = float(self.shaping_alpha)
                         shape_r = float(alpha * dens_future)
 
                         # 3. 最终 Reward

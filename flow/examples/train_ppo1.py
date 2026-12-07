@@ -5,6 +5,7 @@ Usage:
 """
 import argparse
 import json
+import os
 import sys
 import time
 import warnings
@@ -195,7 +196,7 @@ def setup_exps_rllib(flow_params,
     config["timesteps_per_iteration"] = horizon * n_rollouts
     config['no_done_at_end'] = True
     config['log_level'] = "ERROR"
-    config["seed"] = 42 # SEED # ★ 固定 RLlib 随机种子
+    config["seed"] = int(os.getenv("SEED", "42"))  # ★ 与 runner/SEED 保持一致
 
     flow_json = json.dumps(flow_params, cls=FlowParamsEncoder, sort_keys=True, indent=4)
     config['env_config']['flow_params'] = flow_json
@@ -252,10 +253,20 @@ def _inject_sumo_binary(flow_params, flags):
 def train_rllib(submodule, flags):
     import ray
     import os
+    import random
     import torch
     import numpy as np
     from flow.utils.registry import make_create_env
     from ray.tune.registry import register_env
+
+    # P0: seed Python/NumPy/Torch in the driver; Ray workers get config["seed"].
+    seed = int(os.getenv("SEED", "42"))
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    print(f"[seed] SEED={seed} (PYTHONHASHSEED={os.getenv('PYTHONHASHSEED')})")
 
     # === 获取 flow_params ===
     flow_params = submodule.flow_params
@@ -289,7 +300,7 @@ def train_rllib(submodule, flags):
                 env_wrapped = ITSPredictorWrapper(
                     base_env,
                     ckpt_path=None,
-                    h_used=int(os.getenv("ITS_H_USED", "1")),
+                    h_used=int(os.getenv("ITS_H_USED", "3")),
                     worker_idx=idx
                 )
                 print(f"[ITS] Enabled online iTransformer predictor for env: {gym_name}")
@@ -326,11 +337,17 @@ def train_rllib(submodule, flags):
                 else:
                     obs_size = 27  # 兜底
 
-                # 原始 TL base obs 长度（CoTV_1x6 是 27），保证 < obs_size
-                # 这样 its_two_branch_model 里的断言 obs_size > base_len 恒成立
-                base_len = 27
-                if obs_size <= base_len:
-                    base_len = max(1, obs_size - 1)
+                # 原始 TL base obs 长度动态计算（不再硬编码 27 / 15）。
+                # obs_size = base_len + ITS_H_USED * ITS_C_PER_AGENT
+                h_used_cfg = int(os.getenv("ITS_H_USED", "3"))
+                c_pa_cfg = int(os.getenv("ITS_C_PER_AGENT", "16"))
+                base_len = obs_size - h_used_cfg * c_pa_cfg
+                if base_len <= 0:
+                    raise ValueError(
+                        f"Cannot infer base_len: obs_size={obs_size}, "
+                        f"ITS_H_USED={h_used_cfg}, ITS_C_PER_AGENT={c_pa_cfg}. "
+                        "Check the env config and USE_ITS settings."
+                    )
 
                 pol_conf = {
                     **pol_conf,

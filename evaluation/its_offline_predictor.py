@@ -12,6 +12,7 @@
 
 import os
 import glob
+import sys
 import time
 import argparse
 from collections import deque
@@ -21,6 +22,13 @@ import numpy as np
 import torch
 import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader
+
+# 让 `src/` 下的新代码可在本脚本中导入（P0 起 dataset.py 是唯一窗口实现）
+_ROOT_FOR_SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_SRC_DIR = os.path.join(_ROOT_FOR_SRC, "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+from cotvts.predictors.dataset import make_windows_from_trajectories
 
 # ========= 按你的工程实际路径改一下这里的 import =========
 # iTransformer.py 在 flow/flow/envs/multiagent/iTransformer.py，
@@ -95,89 +103,215 @@ def _load_flow_params_from_any(exp: str):
 # 特征提取：对齐你 wrapper 里的 _get_real_features
 # =========================================================
 
-def get_real_features(env, tl_ids, node_mapping, queue_thresh_m: float = 10.0) -> np.ndarray:
-    """
-    从 SUMO 环境中直接取 16 维真实物理特征（每个 TL）：
-        dens: 车辆数
-        speed: m/s
-        queue: 排队车数（剩余距离 < queue_thresh_m）
-        dist: 剩余距离均值（米）
-    返回：
-        feat: shape = (len(tl_ids) * C_pa,)
-        其中 C_pa = 4 * num_local_edges
-    """
-    L = env.num_local_edges     # 每个 TL 的进口道数
-    M = env.num_observed        # 每个进口道最多观察的车辆数
+def _resolve_tl_ids(env, obs) -> list:
+    """Return TL agent ids present in the current observation dict.
 
+    Works for the grid environments (center0/center1/...) and is best-effort
+    for Dublin (junction ids from the SUMO network).
+    """
+    tl_ids = []
+    try:
+        tl_ids = [str(t) for t in env.k.traffic_light.get_ids() if str(t) in obs]
+    except Exception:
+        tl_ids = []
+    if not tl_ids:
+        tl_ids = sorted([str(k) for k in obs if "center" in str(k)])
+    if not tl_ids:
+        tl_ids = sorted([str(k) for k in obs if "." not in str(k)])
+    if not tl_ids:
+        tl_ids = sorted([str(k) for k in obs])
+    return tl_ids
+
+
+def _build_tl_edge_map(env, tl_ids) -> dict:
+    """Build ``{tl_id: [edge_id, ...]}`` with a *fixed* edge order.
+
+    P0-4: the old code indexed ``node_mapping`` by parsing ``"center<k>"`` and
+    then sorted lanes by density, which changes token identity over time. This
+    helper keeps the network order and supports both grid and SumoNetwork.
+    """
+    mapping = getattr(env, "mapping_inc", None)
+    if isinstance(mapping, dict):
+        raw = mapping
+    else:
+        nm = getattr(env.network, "node_mapping", None)
+        if isinstance(nm, dict):
+            raw = nm
+        elif isinstance(nm, (list, tuple)) and len(nm) > 0 and all(
+            isinstance(x, (list, tuple)) and len(x) == 2 for x in nm
+        ):
+            # TrafficLightGridNetwork.node_mapping -> [("center0", [edges]), ...]
+            raw = {k: v for k, v in nm}
+        elif isinstance(nm, (list, tuple)) and len(nm) == 4 and isinstance(nm[0], dict):
+            # SumoNetwork.node_mapping -> (mapping_inc, num_max, mapping_out, num_out_max)
+            raw = nm[0]
+        else:
+            raise RuntimeError(
+                "Cannot interpret env.network.node_mapping for TL edge mapping; "
+                "expected grid list, SumoNetwork 4-tuple, or dict."
+            )
+
+    try:
+        edge_set = set(env.k.network.get_edge_list())
+    except Exception:
+        edge_set = set()
+
+    def _normalize_edge(name):
+        name = str(name)
+        if not edge_set or name in edge_set:
+            return name
+        # SumoNetwork mapping_inc contains lane ids; strip the lane suffix.
+        candidate = name.rsplit("_", 1)[0]
+        return candidate if candidate in edge_set else name
+
+    edge_map = {}
+    for tl in tl_ids:
+        edges = raw.get(tl, raw.get(str(tl), []))
+        edge_map[str(tl)] = [_normalize_edge(e) for e in edges]
+
+    if not any(edge_map.values()):
+        raise RuntimeError(
+            f"TL edge map is empty for tl_ids={tl_ids}; check network.node_mapping."
+        )
+    return edge_map
+
+
+def get_real_features(env, tl_ids, edge_map, num_local_edges: int,
+                      queue_thresh_m: float = 10.0) -> np.ndarray:
+    """Extract per-TL features ``[dens, speed, queue, dist]`` per incoming edge.
+
+    Returns a flat vector of shape ``(len(tl_ids) * 4 * num_local_edges,)``.
+
+    Fixes vs the old implementation:
+      * nearest-M vehicles: ``position`` is distance from the edge start, so the
+        vehicles closest to the intersection have the LARGEST position;
+      * no density-based lane sorting (token identity is fixed by network order);
+      * variable-length intersections are zero-padded to ``num_local_edges``.
+    """
+    M = int(getattr(env, "num_observed", 1))
     out = []
 
     for aid in tl_ids:
-        tl_id_num = int(aid.split("center")[1])
-        in_edges = node_mapping[tl_id_num][1][:L]
-
+        in_edges = edge_map.get(str(aid), [])[:num_local_edges]
         lane_feats = []
 
         for edge in in_edges:
-            vehs = env.k.vehicle.get_ids_by_edge(edge)
-            edge_len = env.k.network.edge_length(edge)
+            try:
+                vehs = env.k.vehicle.get_ids_by_edge(edge)
+            except Exception:
+                vehs = []
 
-            # dens: 直接用车数
-            veh_count = len(vehs)
-            dens = float(veh_count)
+            try:
+                edge_len = float(env.k.network.edge_length(edge))
+            except Exception:
+                edge_len = 0.0
 
-            # 最近 M 辆
+            dens = float(len(vehs))
+
+            # Closest to the intersection first (largest position on incoming edge).
             vehs_sorted = sorted(
                 vehs,
-                key=lambda vid: env.k.vehicle.get_position(vid)
+                key=lambda vid: env.k.vehicle.get_position(vid),
+                reverse=True,
             )[:M]
 
-            # speed: m/s
-            if len(vehs_sorted) > 0:
+            if vehs_sorted:
                 speeds = [env.k.vehicle.get_speed(vid) for vid in vehs_sorted]
                 sp = float(np.mean(speeds))
             else:
                 sp = 0.0
 
-            # 剩余距离 + 排队车数
-            if len(vehs_sorted) > 0 and edge_len > 1e-6:
+            if vehs_sorted and edge_len > 1e-6:
                 dists = [edge_len - env.k.vehicle.get_position(vid) for vid in vehs_sorted]
-                if len(dists) > 0:
-                    dist_mean = float(np.mean(dists))
-                    flags = (np.array(dists) < queue_thresh_m).astype(np.float32)
-                    queue_len = float(flags.sum())
-                else:
-                    dist_mean = edge_len
-                    queue_len = 0.0
+                dist_mean = float(np.mean(dists))
+                flags = (np.asarray(dists) < queue_thresh_m).astype(np.float32)
+                queue_len = float(flags.sum())
             else:
                 dist_mean = edge_len if edge_len > 0 else 0.0
                 queue_len = 0.0
 
             lane_feats.append((dens, sp, queue_len, dist_mean))
 
-        # 按 dens 排序
-        lane_feats.sort(key=lambda x: x[0], reverse=True)
+        # Fixed-length padding; do NOT sort by density.
+        while len(lane_feats) < num_local_edges:
+            lane_feats.append((0.0, 0.0, 0.0, 0.0))
 
         tl_vec = []
         for (dens, sp, q, dist) in lane_feats:
             tl_vec += [dens, sp, q, dist]
 
-        out.append(np.array(tl_vec, dtype=np.float32))
+        out.append(np.asarray(tl_vec, dtype=np.float32))
 
-    feat = np.concatenate(out, axis=0).astype(np.float32)
-    return feat
+    return np.concatenate(out, axis=0).astype(np.float32)
 
 
 # =========================================================
 # 1) 采集 (X,Y) 窗口（collect）
 # =========================================================
 
+def _sample_actions(env, obs, tl_ids_set):
+    """Sample a valid action per agent type (P0-7 fix).
+
+    The old code fell back to ``env.action_space.sample()`` (a single
+    ``Discrete(2**num_tl)``) and sent the same integer to every TL and CAV.
+    Here TL and CAV spaces are sampled separately.
+    """
+    act_tl = getattr(env, "action_space_tl", None)
+    act_av = getattr(env, "action_space_av", None)
+    if act_tl is None or act_av is None:
+        raise RuntimeError(
+            "CoTV action_space_tl/action_space_av not found; refusing the old "
+            "single-action fallback (P0-7)."
+        )
+    actions = {}
+    for aid in obs:
+        actions[aid] = (act_tl if aid in tl_ids_set else act_av).sample()
+    return actions
+
+
+def _step_env(env, actions):
+    """Step a Gym/Gymnasium multi-agent env.
+
+    Returns ``(obs, done_dict, global_done)``. Flow's MultiAgentEnv puts the
+    time-limit/crash signal in ``terminateds["__all__"]`` /
+    ``truncateds["__all__"]`` rather than in per-agent flags, so we must read
+    it explicitly; otherwise collection runs past the horizon.
+    """
+    ret = env.step(actions)
+    if len(ret) == 4:
+        obs, _, dones, _ = ret
+        if isinstance(dones, dict):
+            global_done = bool(dones.get("__all__", False))
+            done = {k: bool(v) for k, v in dones.items() if k != "__all__"}
+        else:
+            global_done = bool(dones)
+            done = {k: bool(dones) for k in obs}
+    elif len(ret) == 5:
+        obs, _, terminated, truncated, _ = ret
+        keys = set(terminated) | set(truncated)
+        global_done = bool(
+            terminated.get("__all__", False) or truncated.get("__all__", False)
+        )
+        done = {
+            k: bool(terminated.get(k, False) or truncated.get(k, False))
+            for k in keys if k != "__all__"
+        }
+    else:
+        raise RuntimeError(f"Unexpected step() return length: {len(ret)}")
+    return obs, done, global_done
+
+
 def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
                          out_path: str, skip: int = 1):
-    """
-    用真实物理特征采集 (X,Y)：
-    - X:(N, L, C_total)
-    - Y:(N, H, C_total)
-    C_total = (#TL * C_pa)，其中 C_pa = 4 * num_local_edges
+    """Collect trajectories and slice correct (X, Y) windows.
+
+    P0-1 fix: we first store the full trajectory at a fixed frame interval
+    (``skip`` seconds), then call ``make_windows_from_trajectories``. This
+    guarantees ``X`` ends at t and ``Y`` starts at t+1 (trace index), i.e. the
+    labels are genuinely future frames.
+
+    Output npz fields: X, Y, L, H, C, C_per_agent, frame_interval,
+    num_local_edges, tl_ids.
     """
     flow_params = _load_flow_params_from_any(exp_config)
     print("[collect] make_create_env ...", time.strftime("%H:%M:%S"))
@@ -187,119 +321,90 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
     env = create_env()
     print(f"[collect] env created in {time.time() - t0:.2f}s")
 
-    X_list, Y_list = [], []
+    trajectories = []
+    tl_ids = []
+    num_local_edges = 4
 
     for ep in range(episodes):
-        print(f"[collect] episode {ep+1}/{episodes}")
         ret = env.reset()
         obs = ret[0] if isinstance(ret, tuple) else ret
 
-        # TL agent 列表：优先 "center"
-        cand = [aid for aid in obs.keys() if "center" in aid]
-        tl_ids = sorted(cand) if cand else sorted([aid for aid in obs.keys() if "." not in aid])
-        if len(tl_ids) == 0:
-            tl_ids = sorted(list(obs.keys()))
-        A = len(tl_ids)
+        tl_ids = _resolve_tl_ids(env, obs)
+        if not tl_ids:
+            raise RuntimeError("No TL agents found in observation dict.")
+        tl_ids_set = set(tl_ids)
 
-        node_mapping = getattr(env.network, "node_mapping", None)
-        if node_mapping is None:
-            raise RuntimeError("env.network.node_mapping is None, 请检查 CoTV 场景网络构建")
+        edge_map = _build_tl_edge_map(env, tl_ids)
+        num_local_edges = int(
+            getattr(env, "num_local_edges", 0)
+            or max(len(v) for v in edge_map.values())
+        )
 
-        # reset 时刻的真实特征
-        feat0 = get_real_features(env, tl_ids, node_mapping)   # (A * C_pa,)
-        C_total = feat0.shape[0]
-        C_pa = C_total // A
+        # Frame 0 at reset.
+        traj = [get_real_features(env, tl_ids, edge_map, num_local_edges)]
 
-        # 历史缓存
-        per_agent_hist = {aid: deque(maxlen=L) for aid in tl_ids}
-        # 预填 L 帧
-        for idx, aid in enumerate(tl_ids):
-            v0 = feat0[idx * C_pa:(idx + 1) * C_pa]
-            for _ in range(L):
-                per_agent_hist[aid].append(v0.copy())
-
-        fut_q = deque(maxlen=H)
         done_all = False
         step_cnt = 0
-        max_inner_iters = int(getattr(env, "horizon", 720) * 2 // max(1, skip))
+        horizon = int(getattr(env.env_params, "horizon", 720))
+        max_frames = horizon // max(1, skip) + 2
 
-        while not done_all and step_cnt < max_inner_iters:
+        while not done_all and step_cnt < max_frames:
             step_cnt += 1
-
-            # 当前帧的真实特征（t 时刻）
-            feat_t = get_real_features(env, tl_ids, node_mapping)
-            for idx, aid in enumerate(tl_ids):
-                v = feat_t[idx * C_pa:(idx + 1) * C_pa]
-                per_agent_hist[aid].append(v)
-
-            # 随机动作推进 skip 步
-            if hasattr(env.action_space, "spaces"):
-                actions = {}
-                ctl_keys = set(env.action_space.spaces.keys())
-                for k in (obs.keys() if isinstance(obs, dict) else []):
-                    if k in ctl_keys:
-                        actions[k] = env.action_space.spaces[k].sample()
-                if not actions and ctl_keys:
-                    any_k = next(iter(ctl_keys))
-                    actions[any_k] = env.action_space.spaces[any_k].sample()
-            else:
-                a = env.action_space.sample()
-                actions = {k: a for k in (obs.keys() if isinstance(obs, dict) else [])}
-
-            obs_next = None
-            done = None
-            for _s in range(max(1, skip)):
-                step_ret = env.step(actions)
-                if len(step_ret) == 4:
-                    obs_next, _, done, _ = step_ret
-                elif len(step_ret) == 5:
-                    obs_next, _, terminated, truncated, _ = step_ret
-                    if isinstance(terminated, dict):
-                        done = {
-                            k: bool(terminated.get(k, False) or truncated.get(k, False))
-                            for k in terminated.keys()
-                        }
-                    else:
-                        done = bool(terminated or truncated)
-                else:
-                    raise RuntimeError(f"Unexpected step() return length: {len(step_ret)}")
-                if (isinstance(done, dict) and any(done.values())) or (not isinstance(done, dict) and done):
+            # Advance exactly `skip` seconds unless the whole episode ends.
+            # Resample per second so agents that finish mid-window never get
+            # stale actions; do NOT break just because one CAV finished, or the
+            # recorded frame interval would silently become 1 s instead of
+            # `skip` s.
+            for _ in range(max(1, skip)):
+                actions = _sample_actions(env, obs, tl_ids_set)
+                obs, done, global_done = _step_env(env, actions)
+                if global_done or (done and all(done.values())):
+                    done_all = True
                     break
+            if obs is None:
+                break
+            traj.append(get_real_features(env, tl_ids, edge_map, num_local_edges))
 
-            done_all = all(done.values()) if isinstance(done, dict) else bool(done)
-
-            # skip 后的未来特征 frame (t+skip 时刻)
-            feat_fut = get_real_features(env, tl_ids, node_mapping)
-            fut_q.append(feat_fut.copy())
-
-            # 满足窗口长度 & 未来长度 → 产出一个样本
-            if all(len(per_agent_hist[aid]) == L for aid in tl_ids) and len(fut_q) == H:
-                frames = []
-                for t_idx in range(L):
-                    row = [per_agent_hist[aid][t_idx] for aid in tl_ids]
-                    frames.append(np.concatenate(row, axis=0))
-                X = np.stack(frames, axis=0)          # (L, C_total)
-                Y = np.stack(list(fut_q), axis=0)     # (H, C_total)
-                X_list.append(X.astype(np.float32))
-                Y_list.append(Y.astype(np.float32))
-
-            obs = obs_next
+        traj_arr = np.stack(traj, axis=0).astype(np.float32)
+        trajectories.append(traj_arr)
+        print(
+            f"[collect] episode {ep + 1}/{episodes}: "
+            f"frames={traj_arr.shape[0]}, C={traj_arr.shape[1]}"
+        )
 
     env.close()
 
-    if len(X_list) == 0:
-        raise RuntimeError("No samples collected. Check env/episodes/L/H/skip.")
+    X_arr, Y_arr, _ = make_windows_from_trajectories(
+        trajectories, L=L, H=H, stride=1
+    )
+    if X_arr.shape[0] == 0:
+        raise RuntimeError(
+            "No samples collected. Check episodes/L/H/skip; "
+            f"trajectory frames were {[t.shape[0] for t in trajectories]}."
+        )
 
     dirn = os.path.dirname(out_path)
     if dirn:
         os.makedirs(dirn, exist_ok=True)
 
-    X_arr = np.stack(X_list, axis=0)  # (N, L, C_total)
-    Y_arr = np.stack(Y_list, axis=0)  # (N, H, C_total)
-    np.savez_compressed(out_path, X=X_arr, Y=Y_arr,
-                        L=L, H=H, C=X_arr.shape[-1],
-                        C_per_agent=X_arr.shape[-1] // A)
-    print(f"\n✅ [collect_real done] X:{X_arr.shape} Y:{Y_arr.shape} saved -> {out_path}")
+    C_total = X_arr.shape[-1]
+    C_pa = C_total // max(1, len(tl_ids))
+    np.savez_compressed(
+        out_path,
+        X=X_arr,
+        Y=Y_arr,
+        L=L,
+        H=H,
+        C=C_total,
+        C_per_agent=C_pa,
+        frame_interval=skip,
+        num_local_edges=num_local_edges,
+        tl_ids=",".join(tl_ids),
+    )
+    print(
+        f"\n✅ [collect_real done] X:{X_arr.shape} Y:{Y_arr.shape} "
+        f"(frame_interval={skip}s) saved -> {out_path}"
+    )
 
 
 # =========================================================
@@ -501,6 +606,28 @@ def eval_predictor_real(data_path: str, ckpt_path: str,
 
         per_var_stats.append((name, mae_v, mae_v_std, rmse_v, true_mean_v, pred_mean_v, bias_v))
 
+    # ===== Per-horizon metrics + persistence skill (P0-5) =====
+    # Persistence = repeat the last history frame (the current state) for every horizon.
+    last_hist = X[:, -1, :]  # (N, C)
+    per_horizon = []
+    print("\n>>> Per-horizon (persistence = repeat last history frame)")
+    print("h, MAE, persistence_MAE, skill")
+    for h in range(H):
+        yt_h = y_true_all[:, h, :]
+        yp_h = y_pred_all[:, h, :]
+        mae_h = float(np.abs(yp_h - yt_h).mean())
+        mae_p = float(np.abs(last_hist - yt_h).mean())
+        skill = 1.0 - mae_h / (mae_p + 1e-12)
+        per_horizon.append((h + 1, mae_h, mae_p, skill))
+        print(f"h={h + 1}: MAE={mae_h:.6f}, persistence={mae_p:.6f}, skill={skill:+.4f}")
+
+    # sMAPE is safer than MAPE when queue/density are near zero.
+    eps = 1e-6
+    sMAPE = float(np.mean(
+        2.0 * np.abs(y_pred_all - y_true_all)
+        / (np.abs(y_true_all) + np.abs(y_pred_all) + eps)
+    ) * 100.0)
+
     # ===== 打印：风格对齐 getResults 的 streaming log =====
     print("\n=== iTransformer Offline Prediction (Dataset) ===")
     print(">>> Overall (all variables pooled together)")
@@ -509,7 +636,8 @@ def eval_predictor_real(data_path: str, ckpt_path: str,
     print(f"MAE(mean from log):{L1_mean:.6f} ± {L1_std:.6f}")
     print(f"MAE(recalc):       {mae_recalc:.6f}")
     print(f"RMSE:              {RMSE:.6f}")
-    print(f"MAPE:              {MAPE:.2f}%")
+    print(f"MAPE:              {MAPE:.2f}% (unstable near zero; use sMAPE)")
+    print(f"sMAPE:             {sMAPE:.2f}%")
     print(f"y_true_mean={y_true_mean:.4f}, y_pred_mean={y_pred_mean:.4f}\n")
 
     print(">>> Per-variable metrics (pooled over time & lanes)")
@@ -526,11 +654,12 @@ def eval_predictor_real(data_path: str, ckpt_path: str,
 
     overall_csv = os.path.join(scen_dir, f"loss_metrics_offline_{ts}.csv")
     detail_csv = os.path.join(scen_dir, f"loss_detail_metrics_offline_{ts}.csv")
+    horizon_csv = os.path.join(scen_dir, f"per_horizon_offline_{ts}.csv")
 
     with open(overall_csv, "w") as f:
-        f.write("samples,L1_mean,L1_std,MAE_recalc,RMSE,MAPE,y_true_mean,y_pred_mean\n")
+        f.write("samples,L1_mean,L1_std,MAE_recalc,RMSE,MAPE,sMAPE,y_true_mean,y_pred_mean\n")
         f.write(f"{y_true_all.shape[0]},{L1_mean:.6f},{L1_std:.6f},"
-                f"{mae_recalc:.6f},{RMSE:.6f},{MAPE:.6f},"
+                f"{mae_recalc:.6f},{RMSE:.6f},{MAPE:.6f},{sMAPE:.6f},"
                 f"{y_true_mean:.6f},{y_pred_mean:.6f}\n")
 
     with open(detail_csv, "w") as f:
@@ -539,8 +668,14 @@ def eval_predictor_real(data_path: str, ckpt_path: str,
             f.write(f"{name},{mae_v:.6f},{mae_v_std:.6f},"
                     f"{rmse_v:.6f},{tm:.6f},{pm:.6f},{bias_v:.6f}\n")
 
+    with open(horizon_csv, "w") as f:
+        f.write("horizon,MAE,persistence_MAE,skill\n")
+        for (h, mae_h, mae_p, skill) in per_horizon:
+            f.write(f"{h},{mae_h:.6f},{mae_p:.6f},{skill:.6f}\n")
+
     print(f"[ITS][Eval] Overall metrics saved -> {overall_csv}")
     print(f"[ITS][Eval] Per-variable metrics saved -> {detail_csv}")
+    print(f"[ITS][Eval] Per-horizon metrics saved -> {horizon_csv}")
 
 
 # =========================================================

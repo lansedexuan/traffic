@@ -459,8 +459,15 @@ class Env(gym.Env, metaclass=ABCMeta):
 
         if self.sim_params.restart_instance or (self.step_counter > 2e6 and self.simulator != 'aimsun'):
             self.step_counter = 0
-            # issue a random seed to induce randomness into the next rollout
-            self.sim_params.seed = random.randint(0, 1e5)
+            # P0: reproducible SUMO seeds when SUMO_SEED is set.
+            # Each env keeps a per-instance counter so repeated resets still
+            # explore different seeds, but the sequence is reproducible.
+            seed_env = os.getenv("SUMO_SEED", "").strip()
+            if seed_env:
+                self._sumo_seed_counter = getattr(self, "_sumo_seed_counter", 0) + 1
+                self.sim_params.seed = int(seed_env) + self._sumo_seed_counter
+            else:
+                self.sim_params.seed = random.randint(0, 100000)
 
             #self.k.vehicle = deepcopy(self.initial_vehicles)
 

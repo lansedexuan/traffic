@@ -1,0 +1,53 @@
+# 实验配置模板
+# 用法：复制为 configs/experiments/E03.yaml，只改被研究的变量。
+# P0 阶段：scripts/run_experiment.py 读取 scenario/num_steps/env_vars/seeds，映射到当前 train_ppo1.py。
+# P2 阶段：由 src/cotvts/experiments/runner.py 原生读取全部字段。
+
+id: E03
+name: frozen_ga_acp_concat_1x6
+hypothesis: "冻结的动作条件图预测拼接到 TL obs，优于 CoTV 且优于无条件 iTransformer"
+
+# flow exp_config 模块名（flow/examples/exp_configs/rl/multiagent/ 下的文件名）
+scenario: CoTV_1x6grid
+# Ray 结果目录名（默认同 scenario；若 flow_params.exp_tag 不同则显式写）
+ray_name: CoTV_1x6grid
+
+seeds: [42, 43, 44]
+num_steps: 150
+
+# 当前代码通过环境变量控制 ITS；P2 后迁移到 model/integration 字段
+env_vars:
+  USE_ITS: "1"
+  ITS_USE_AUG_OBS: "1"
+  ITS_CKPT: "checkpoints/ga_acp_1x6_v1.pt"
+  ITS_H_USED: "3"
+  ITS_C_PER_AGENT: "16"
+  ITS_TRAIN_PRED: "0"
+  ITS_USE_SHAPING: "0"
+  ITS_SHAPING_ALPHA: "0.0"
+  ITS_VERBOSE: "1"
+
+model:
+  predictor: ga_acp          # ga_acp | itransformer | none
+  integration: obs           # obs | shaping | lookahead | shadow | none
+  two_branch: true
+  graph: true
+  action_conditioned: true
+  quantiles: [0.1, 0.5, 0.9]
+
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  lambda: 0.97
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+  fcnet_hiddens: [64, 64, 64]
+
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+
+notes: ""

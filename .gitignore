@@ -33,6 +33,26 @@ output_offline/
 checkpoints/
 # 临时文件
 tmp/
+# 新实验产物（runs/checkpoints/ray 快照；只提交 results/*/summary.json）
+artifacts/
+# 数据集与预处理产物（只提交 manifests）
+data/
+# 复现的第三方仓库
+external/
+# 实验跟踪
+wandb/
+mlruns/
+runs/
+
+# ---------- 大文件扩展名 ----------
+*.npz
+*.pt
+*.pth
+*.ckpt
+
+# ---------- 密钥 / 本地配置 ----------
+.env
+.claude/settings.local.json
 
 # ---------- 日志 ----------
 *.log

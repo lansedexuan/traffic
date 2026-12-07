@@ -1,0 +1,26 @@
+# E0: CoTV baseline, 1x6 grid.
+id: E00
+name: cotv_baseline_1x6
+hypothesis: "Reproduce CoTV baseline with a trustworthy evaluation protocol."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42, 43, 44]
+num_steps: 150
+env_vars:
+  USE_ITS: "0"
+model:
+  predictor: none
+  integration: none
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "P0 baseline; ~100 min per 150-iteration run."

@@ -1,0 +1,31 @@
+- run_id: E00__CoTV_grid__none__hna__s42__20261207-1546
+  exp_id: E00
+  status: finished
+  hypothesis: Reproduce CoTV baseline with a trustworthy evaluation protocol.
+  scenario: CoTV_grid
+  method: none
+  seed: 42
+  git_sha: ebf17879d76e7c7cfdd4c543be8710e3f523083e
+  git_branch: main
+  dirty: true
+  config: configs/experiments/E00_cotv_1x1.yaml
+  config_hash: c92c7ed1f713d2bf273c94f1e35aeacf64d766c689811e1dcee92a875ce5a7c3
+  started: '2026-12-07T15:46:46+08:00'
+  finished: '2026-12-07T15:47:13+08:00'
+  duration_min: 0.46
+  artifacts: artifacts/runs/E00__CoTV_grid__none__hna__s42__20261207-1546
+  metrics:
+    training_iteration: 1
+    episode_reward_mean: -1338.1881724602076
+    episode_reward_min: -1747.449050614459
+    episode_reward_max: -1160.8757562204974
+    episode_len_mean: 720.0
+    timesteps_total: 10800
+    time_total_s: 6.792032718658447
+    progress_source: /home/dk/ray_results/CoTV_1x1grid/PPO_CoTV-v0_5d5be_00000_0_2026-12-07_15-46-51/progress.csv
+  eval_protocol: pending-independent-eval
+  conclusion: 'SMOKE: 1 iteration only; not a paper result.'
+  tags:
+  - none
+  - CoTV_grid
+  - smoke
