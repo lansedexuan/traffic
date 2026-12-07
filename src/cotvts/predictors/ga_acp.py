@@ -1,0 +1,154 @@
+"""GA-ACP: graph-enhanced action-conditioned probabilistic forecaster.
+
+Inputs
+------
+x       : [B, L, C]      history; C = n_tl * c_per_tl
+actions : [B, H, A]      future actions (TL phase flags + CAV aggregate)
+adj     : [N, N] or None graph over traffic lights (default: chain)
+
+Outputs
+-------
+ForecastOutput(mean=[B,H,C], quantiles=[B,H,C,Q])
+
+The architecture is intentionally small:
+  1. iTransformer-style variable tokens (Linear over time + variable embedding)
+  2. Transformer encoder over variable tokens
+  3. graph mixing over traffic-light nodes (neighbour context)
+  4. action-conditioned horizon queries + cross-attention decoder
+  5. quantile head (sorted to avoid crossing)
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from typing import Optional, Sequence
+
+import torch
+import torch.nn as nn
+
+from .action_conditioned import ActionEncoder, HorizonActionQueries
+from .base import ForecastOutput
+from .graph import GraphMixer, chain_adjacency
+from .quantile import DEFAULT_QUANTILES, median_index, sort_quantiles
+
+
+@dataclass
+class GAACPConfig:
+    input_dim: int
+    past_len: int
+    horizon: int
+    n_tl: int
+    c_per_tl: int = 16
+    n_actions: int = 7
+    d_model: int = 64
+    n_heads: int = 4
+    num_layers: int = 2
+    dropout: float = 0.1
+    quantiles: Sequence[float] = DEFAULT_QUANTILES
+
+    def __post_init__(self):
+        self.quantiles = tuple(float(q) for q in self.quantiles)
+        if self.input_dim != self.n_tl * self.c_per_tl:
+            raise ValueError(
+                f"input_dim={self.input_dim} != n_tl*c_per_tl="
+                f"{self.n_tl}*{self.c_per_tl}"
+            )
+        if self.d_model % self.n_heads != 0:
+            raise ValueError("d_model must be divisible by n_heads")
+
+
+class GAACP(nn.Module):
+    def __init__(self, config: GAACPConfig):
+        super().__init__()
+        self.config = config
+        c = config
+        self.proj_time = nn.Linear(c.past_len, c.d_model)
+        self.var_embed = nn.Parameter(torch.zeros(1, c.input_dim, c.d_model))
+        nn.init.trunc_normal_(self.var_embed, std=0.02)
+
+        layer = nn.TransformerEncoderLayer(
+            d_model=c.d_model,
+            nhead=c.n_heads,
+            dim_feedforward=4 * c.d_model,
+            dropout=c.dropout,
+            activation="gelu",
+            batch_first=True,
+            norm_first=True,
+        )
+        self.encoder = nn.TransformerEncoder(layer, num_layers=c.num_layers)
+        self.graph = GraphMixer(
+            c.d_model, c.n_tl, c.c_per_tl, c.n_heads, c.dropout
+        )
+        self.act_encoder = ActionEncoder(c.n_actions, c.d_model, c.dropout)
+        self.queries = HorizonActionQueries(c.horizon, c.d_model)
+        self.decoder = nn.MultiheadAttention(
+            c.d_model, c.n_heads, dropout=c.dropout, batch_first=True
+        )
+        self.norm = nn.LayerNorm(c.d_model)
+        self.out = nn.Linear(
+            c.d_model, c.input_dim * len(c.quantiles)
+        )
+        self.register_buffer(
+            "default_adj", chain_adjacency(c.n_tl), persistent=False
+        )
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        actions: Optional[torch.Tensor] = None,
+        adj: Optional[torch.Tensor] = None,
+    ) -> ForecastOutput:
+        c = self.config
+        if x.dim() != 3:
+            raise ValueError(f"x must be [B,L,C], got {tuple(x.shape)}")
+        b, l, n_vars = x.shape
+        if l != c.past_len or n_vars != c.input_dim:
+            raise ValueError(
+                f"x shape {tuple(x.shape)} != [B,{c.past_len},{c.input_dim}]"
+            )
+
+        # 1) variable tokens: [B, C, L] -> [B, C, d]
+        tokens = self.proj_time(x.transpose(1, 2)) + self.var_embed
+        tokens = self.encoder(tokens)
+
+        # 2) graph mixing across TL nodes
+        if adj is None:
+            adj = self.default_adj
+        tokens = self.graph(tokens, adj)
+
+        # 3) action-conditioned horizon queries
+        if actions is None:
+            actions = torch.zeros(
+                b, c.horizon, c.n_actions, device=x.device, dtype=x.dtype
+            )
+        if actions.shape[1] != c.horizon:
+            raise ValueError(
+                f"actions horizon {actions.shape[1]} != {c.horizon}"
+            )
+        act_emb = self.act_encoder(actions)
+        queries = self.queries(act_emb)
+
+        # 4) cross-attention decoder
+        ctx, _ = self.decoder(queries, tokens, tokens)
+        ctx = self.norm(ctx)
+
+        # 5) quantile head
+        raw = self.out(ctx).view(b, c.horizon, c.input_dim, len(c.quantiles))
+        quantiles = sort_quantiles(raw)
+        mean = quantiles[..., median_index(c.quantiles)]
+        return ForecastOutput(mean=mean, quantiles=quantiles)
+
+    def save(self, path: str) -> None:
+        torch.save(
+            {"config": asdict(self.config), "state_dict": self.state_dict()},
+            path,
+        )
+
+    @classmethod
+    def load(cls, path: str, map_location="cpu") -> "GAACP":
+        payload = torch.load(path, map_location=map_location)
+        model = cls(GAACPConfig(**payload["config"]))
+        model.load_state_dict(payload["state_dict"], strict=True)
+        return model
+
+    def num_parameters(self) -> int:
+        return sum(p.numel() for p in self.parameters())

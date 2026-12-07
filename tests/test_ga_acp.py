@@ -1,0 +1,82 @@
+"""Shape/behavior tests for GA-ACP and action-window alignment."""
+import numpy as np
+import torch
+
+from cotvts.predictors.dataset import make_action_windows
+from cotvts.predictors.ga_acp import GAACP, GAACPConfig
+from cotvts.predictors.graph import chain_adjacency
+from cotvts.predictors.quantile import pinball_loss, sort_quantiles
+
+
+def _model(**overrides):
+    cfg = GAACPConfig(
+        input_dim=12, past_len=8, horizon=3, n_tl=3, c_per_tl=4,
+        n_actions=4, d_model=16, n_heads=4, num_layers=1, dropout=0.0,
+        quantiles=(0.1, 0.5, 0.9),
+    )
+    for k, v in overrides.items():
+        setattr(cfg, k, v)
+    torch.manual_seed(0)
+    return GAACP(cfg).eval()
+
+
+def test_forward_shapes():
+    model = _model()
+    x = torch.randn(2, 8, 12)
+    a = torch.randn(2, 3, 4)
+    out = model(x, a)
+    assert out.mean.shape == (2, 3, 12)
+    assert out.quantiles.shape == (2, 3, 12, 3)
+
+
+def test_action_conditioning_changes_output():
+    model = _model()
+    x = torch.randn(2, 8, 12)
+    a0 = torch.zeros(2, 3, 4)
+    a1 = torch.ones(2, 3, 4)
+    with torch.no_grad():
+        m0 = model(x, a0).mean
+        m1 = model(x, a1).mean
+    assert not torch.allclose(m0, m1)
+
+
+def test_quantiles_are_sorted():
+    model = _model()
+    x = torch.randn(4, 8, 12)
+    q = model(x, torch.zeros(4, 3, 4)).quantiles
+    assert torch.all(q[..., 0] <= q[..., 1] + 1e-6)
+    assert torch.all(q[..., 1] <= q[..., 2] + 1e-6)
+
+
+def test_pinball_loss_zero_for_perfect_prediction():
+    target = torch.randn(2, 3, 12)
+    pred = sort_quantiles(target.unsqueeze(-1).repeat(1, 1, 1, 3))
+    loss = pinball_loss(pred, target, (0.1, 0.5, 0.9))
+    assert loss.item() == 0.0
+
+
+def test_chain_adjacency():
+    adj = chain_adjacency(4)
+    assert adj.shape == (4, 4)
+    assert adj[0, 1] == 1 and adj[1, 0] == 1
+    assert adj[0, 2] == 0
+    assert torch.all(torch.diag(adj) == 1)
+
+
+def test_make_action_windows_alignment():
+    actions = np.arange(20, dtype=np.float32).reshape(10, 2)
+    A, anchors = make_action_windows(actions, L=3, H=2)
+    # anchors: t = 2..7 (last = T-H-1 = 7)
+    assert anchors.tolist() == list(range(2, 8))
+    assert A.shape == (6, 2, 2)
+    # For anchor t=2, future actions are actions[3:5]
+    np.testing.assert_array_equal(A[0], actions[3:5])
+
+
+def test_save_load_roundtrip(tmp_path):
+    model = _model()
+    path = tmp_path / "ga_acp.pt"
+    model.save(path)
+    loaded = GAACP.load(path)
+    for k, v in model.state_dict().items():
+        assert torch.equal(v, loaded.state_dict()[k]), k

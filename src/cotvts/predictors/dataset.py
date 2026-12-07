@@ -23,7 +23,11 @@ from typing import Iterable, Tuple
 
 import numpy as np
 
-__all__ = ["make_windows", "make_windows_from_trajectories"]
+__all__ = [
+    "make_windows",
+    "make_windows_from_trajectories",
+    "make_action_windows",
+]
 
 
 def _as_trajectory(traj: np.ndarray, name: str = "traj") -> np.ndarray:
@@ -90,6 +94,40 @@ def make_windows(
     X = np.stack([arr[t - L + 1 : t + 1] for t in anchors], axis=0)
     Y = np.stack([arr[t + 1 : t + H + 1] for t in anchors], axis=0)
     return X.astype(np.float32), Y.astype(np.float32), anchors
+
+
+def make_action_windows(
+    actions: np.ndarray,
+    L: int,
+    H: int,
+    stride: int = 1,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Slice future-action windows aligned with :func:`make_windows`.
+
+    ``actions[t]`` is the action applied between frame ``t`` and ``t+1``.
+    For anchor ``t`` this returns ``actions[t+1 : t+H+1]``, i.e. exactly the
+    actions that produced ``Y = traj[t+1 : t+H+1]``.
+
+    Returns
+    -------
+    A_future : np.ndarray [N, H, A_dim]
+    anchors  : np.ndarray [N]
+    """
+    if L < 1 or H < 1:
+        raise ValueError(f"L and H must be >= 1, got L={L}, H={H}")
+    arr = np.asarray(actions, dtype=np.float32)
+    if arr.ndim != 2:
+        raise ValueError(f"actions must be 2-D (T, A), got {arr.shape}")
+    T = arr.shape[0]
+    first, last = L - 1, T - H
+    if last <= first:
+        return (
+            np.empty((0, H, arr.shape[1]), dtype=np.float32),
+            np.empty((0,), dtype=np.int64),
+        )
+    anchors = np.arange(first, last, stride, dtype=np.int64)
+    A = np.stack([arr[t + 1 : t + H + 1] for t in anchors], axis=0)
+    return A.astype(np.float32), anchors
 
 
 def make_windows_from_trajectories(
