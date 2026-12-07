@@ -27,7 +27,7 @@
 
 ## 4. 当前阶段与下一步
 
-**阶段**：P0 — 管线修复 + 基线可信化（第 1 周，**主体修复完成，待正式 baseline**，2026-12-07）。
+**阶段**：P0 — 管线修复 + 基线可信化（第 1 周；**1×1 seed42 baseline 与原文对比已完成**，seed43 重跑中，1×6 待跑，2026-12-07）。
 
 **已完成（2026-12-07，均有 smoke 证据）**：
 
@@ -44,18 +44,22 @@
 
 **下一步 3 件事（按顺序）**：
 
-1. [进行中] 跑 **E00 CoTV baseline**：1×1 seed 42 已启动（后台，150 iter）；接着 43/44，再做 1×6 3 seeds；每次跑 20-episode 独立评估。
-2. 汇总第一版 `results/leaderboard.csv`（E00 1×1/1×6 mean±std），确认与上游 CoTV 量级一致。
-3. **FixedTime 已可用**（`scripts/evaluate.py --policy fixedtime`）；下一步补 MaxPressure，并扫 cycle 30/60/90；然后进入 GA-ACP（图+动作条件）。
+1. [进行中] **E00 CoTV 1×1**：seed42 完成（20-episode eval）；seed43 第一次在 iter17 因 TraCI 连接失败中断，已记录 aborted 并重跑；seed44 待跑。完成后汇总 3-seed mean±std。
+2. 跑 **E00 1×6 3 seeds**，与原文 1×6 CoTV 对比（65.56 / 8.70 / 7.27 / 169.19 / 68.28）。
+3. **FixedTime 已可用**；补 MaxPressure，并扫 cycle 30/60/90；然后进入 GA-ACP（图+动作条件）。
 
 ## 5. 最近一次可信实验
 
 | 项 | 值 |
 |---|---|
-| run | 2025-12-16 21:06，1×6 ITS H=1，online training，shaping 0.05 |
-| 结果 | 相比上游 CoTV：行程时间 +5.8%，延误 +45.4%，TTC<3s ×3.3 |
-| 判断 | **负面结果，不可作为论文结论**；P0 问题修复前所有“预测有用”结论不可信 |
-| 证据 | `项目分析结论.md` 第 4 节；`output/CoTV_1x6grid/`；`~/ray_results/CoTV_1x6grid/` |
+| run | **E00 CoTV 1×1 seed42**（`E00__CoTV_grid__none__hna__s42__20261207-1548`） |
+| 训练 | 150 iter，11.44 min，1.62M env steps，reward -272.42 |
+| 评估 | 20 episodes，seeds 1001–1020，`explore=False` |
+| 结果 | ATT **48.78 ± 0.42**；Delay **7.87 ± 0.42（论文口径）**；Fuel **8.46 ± 0.12**；CO₂ **196.76 ± 2.88**；TTC **32.35 ± 6.70** |
+| 判断 | 与原文 CoTV 1×1（48.42 / 7.50 / 8.44 / 196.42 / 30.11）差 0.2–7.4%，**复现可信**；3 seeds/1×6 待补 |
+| 证据 | `experiments/registry.yaml`；`results/<run_id>/eval/eval_summary.json`；`papers/CoTV_reproduction_comparison.md` |
+
+**历史负结果（不可用作论文结论）**：2025-12-16 1×6 ITS H=1 online training + shaping 0.05，相比上游 CoTV 行程时间 +5.8%、延误 +45.4%、TTC×3.3；旧 npz/旧 ckpt 标签错误，已废弃。
 
 > P0 smoke（2026-12-07）不是论文结果：1-iteration PPO、1-episode 评估，仅用于验证管线。正式数字以 `experiments/registry.yaml` 中 150-iteration + 20-episode 的 run 为准。
 

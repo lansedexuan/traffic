@@ -195,3 +195,12 @@
 2. 跑 1×6 3 seeds，对比原文 1×6 CoTV：65.56 / 8.70 / 7.27 / 169.19 / 68.28。
 3. FixedTime cycle=86、20 episodes，对比原文 Baseline。
 4. 把对比写入论文第 5 章与 `docs/02_LITERATURE.md`。
+
+---
+
+## 2026-12-07 — 原文对比的 delay 口径修正与 seed43 重跑
+
+- 发现原文 Delay 与 SUMO `timeLoss` 不是同一口径：按论文 `duration − routeLength/v*`（v*=15）重算，E00 seed42 的 delay 为 **7.87 ± 0.42**（原文 7.50，+4.92%）；SUMO timeLoss 为 5.48。评估脚本已同时输出 `delay` 与 `delay_paper`，leaderboard 用后者。
+- 1×1 复现结论更新：ATT +0.75%、Delay +4.92%、Fuel +0.21%、CO₂ +0.17%、TTC +7.44%，五项均在 0.2–7.4% 内；相对原文 Baseline 的改善方向/幅度一致。
+- seed43 第一次运行在 iter17 出现 TraCI connection refused / worker 重启，停在 iter17；已停止并记录 `aborted`，重新启动。seed44 待 seed43 完成后运行。
+- 上游 `git clone` 因远端 EOF 失败；zip 重试中，论文对比以 PDF Table III 为准。
