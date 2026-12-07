@@ -26,6 +26,9 @@ def test_parse_tripinfo_complete(tmp_path: Path):
     assert out["n"] == 2
     assert out["att"] == 15.0
     assert out["delay"] == 3.0
+    # paper-style delay: duration - routeLength/15
+    # (10-100/15 + 20-200/15)/2 = 5.0
+    assert out["delay_paper"] == 5.0
     # fuel: 3000 ml over 300 m -> 1000 L/100km? 3000/(300/100)=1000
     assert out["fuel_l100km"] == 1000.0
     assert out["co2_g_per_km"] == 7500 / 300

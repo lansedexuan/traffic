@@ -111,9 +111,15 @@ def _tolerant_xml_text(path: Path, root_close: str, last_element_close: str) -> 
     return text + f"\n{root_close}\n"
 
 
-def parse_tripinfo(path: Path) -> dict:
+def parse_tripinfo(path: Path, speed_limit: float = 15.0) -> dict:
     """Parse one SUMO tripinfo file into aggregate metrics (tolerant of an
-    unclosed root tag)."""
+    unclosed root tag).
+
+    Two delay definitions are reported:
+      * ``delay``      = mean SUMO ``timeLoss`` (what we used before);
+      * ``delay_paper``= mean(duration - routeLength / speed_limit), which
+        matches the CoTV paper's "delay = travel time - ideal travel time".
+    """
     import xml.etree.ElementTree as ET
 
     text = _tolerant_xml_text(path, "</tripinfos>", "</tripinfo>")
@@ -146,20 +152,24 @@ def parse_tripinfo(path: Path) -> dict:
         )
 
     if not rows:
-        return dict(n=0, att=None, delay=None, fuel_l100km=None,
-                    co2_g_per_km=None, total_length_m=0.0)
+        return dict(n=0, att=None, delay=None, delay_paper=None,
+                    fuel_l100km=None, co2_g_per_km=None, total_length_m=0.0)
 
     n = len(rows)
     total_len = sum(r["routeLength"] for r in rows)
     total_duration = sum(r["duration"] for r in rows)
     time_losses = [r["timeLoss"] for r in rows if not np.isnan(r["timeLoss"])]
     delay = float(np.mean(time_losses)) if time_losses else None
+    delay_paper = float(np.mean(
+        [r["duration"] - r["routeLength"] / max(speed_limit, 1e-6) for r in rows]
+    ))
     fuel_sum = sum(r["fuel_abs"] for r in rows)
     co2_sum = sum(r["CO2_abs"] for r in rows)
     return dict(
         n=n,
         att=total_duration / n,
         delay=delay,
+        delay_paper=delay_paper,
         fuel_l100km=(fuel_sum / (total_len / 100.0)) if total_len > 0 else None,
         co2_g_per_km=(co2_sum / total_len) if total_len > 0 else None,
         total_length_m=total_len,
@@ -224,6 +234,9 @@ def main() -> int:
     flow_params = load_flow_params(args.scenario)
     scenario = flow_params.get("exp_tag", Path(args.scenario).stem)
     horizon = int(flow_params["env"].horizon)
+    speed_limit = float(
+        flow_params["env"].additional_params.get("target_velocity", 15.0)
+    )
 
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir = Path(args.output_dir) if args.output_dir else (
@@ -415,7 +428,7 @@ def main() -> int:
             stable.write_bytes(trip_path.read_bytes())
             rec["tripinfo"] = str(stable)
             try:
-                rec.update(parse_tripinfo(stable))
+                rec.update(parse_tripinfo(stable, speed_limit=speed_limit))
             except Exception as exc:
                 print(f"[eval][WARN] tripinfo parse failed: {exc}")
         if ssm_path is not None and not args.no_ttc:
@@ -441,7 +454,7 @@ def main() -> int:
             f"ttc_lt3={rec.get('ttc_lt3')}"
         )
 
-    keys = ["att", "delay", "fuel_l100km", "co2_g_per_km",
+    keys = ["att", "delay", "delay_paper", "fuel_l100km", "co2_g_per_km",
             "ttc_lt3", "ttc_lt3_per_veh_km", "n"]
     aggregate = {}
     for k in keys:

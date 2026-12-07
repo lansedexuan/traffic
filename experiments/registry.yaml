@@ -113,4 +113,8 @@
         mean: 70.0
         std: 0.0
         n: 20
+      delay_paper:
+        mean: 7.868809523809524
+        std: 0.4202417339224936
+        n: 20
     summary_path: results/E00__CoTV_grid__none__hna__s42__20261207-1548/eval/eval_summary.json

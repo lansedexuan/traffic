@@ -133,7 +133,7 @@
 - 训练：150 iter，11.44 min，1.62M env steps，最终 `episode_reward_mean=-272.42`（iter1 ≈ -1307）。
 - 独立评估：20 episodes（seeds 1001–1020，`explore=False`）：
   - ATT **48.78 ± 0.42 s**
-  - Delay **5.48 ± 0.29 s**
+  - Delay **7.87 ± 0.42 s（论文口径：duration−routeLength/v*；SUMO timeLoss=5.48 ± 0.29）**
   - Fuel **8.46 ± 0.12 L/100km**
   - CO₂ **196.76 ± 2.88 g/km**
   - TTC<3s **32.35 ± 6.70**
@@ -180,13 +180,13 @@
 
 **本项目 E00 CoTV 1×1 seed42**
 
-- 48.78 ± 0.42 / 5.48 ± 0.29 / 8.46 ± 0.12 / 196.76 ± 2.88 / 32.35 ± 6.70（20 episodes）。
+- 48.78 ± 0.42 / **7.87 ± 0.42（论文口径）** / 8.46 ± 0.12 / 196.76 ± 2.88 / 32.35 ± 6.70（20 episodes）；SUMO timeLoss=5.48。
 
 **对比结论（详见 `papers/CoTV_reproduction_comparison.md`）**
 
-- Travel time +0.75%、Fuel +0.21%、CO₂ +0.17%、TTC +7.44%：与原文 CoTV 很接近。
+- Travel time +0.75%、Delay +4.92%（论文口径）、Fuel +0.21%、CO₂ +0.17%、TTC +7.44%：与原文 CoTV 很接近。
 - 相对原文 Baseline 的改善：ATT -18.25% vs 原文 -18.85%；Fuel -8.96% vs -9.15%；CO₂ -8.93% vs -9.09%；TTC -90.86% vs -91.49%：方向/幅度一致。
-- Delay 5.48 vs 原文 7.50（-26.9%）：**暂不解读为“更好”**，需先统一 delay 公式/自由流时间（原文 ideal≈40.92s，本项目≈43.30s）。
+- 最初用 SUMO `timeLoss` 得到 5.48，与原文 7.50 不可直接比；按论文定义 `duration−routeLength/v*` 重算为 7.87，差 +4.92%。
 - 结论：迁移版 CoTV 的 1×1 复现可信；仍需 3 seeds 与 1×6 才能写“最终复现结论”。
 
 **下一步**

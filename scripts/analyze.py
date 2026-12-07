@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 METRIC_KEYS = [
     "att",
     "delay",
+    "delay_paper",
     "fuel_l100km",
     "co2_g_per_km",
     "ttc_lt3",
@@ -88,14 +89,17 @@ def main() -> int:
         for row in rows:
             writer.writerow({k: _fmt(row.get(k)) for k in fieldnames})
 
-    # Compact console table.
-    header = f"{'run':48s} {'policy':10s} {'scenario':14s} {'delay':>10s} {'att':>10s} {'ttc/km':>10s} {'n':>6s}"
+    # Compact console table. Prefer the paper-style delay when available.
+    header = f"{'run':48s} {'policy':10s} {'scenario':14s} {'delay_p':>10s} {'att':>10s} {'ttc/km':>10s} {'n':>6s}"
     print(header)
     print("-" * len(header))
     for r in rows:
+        delay_val = r.get("delay_paper_mean")
+        if delay_val is None:
+            delay_val = r.get("delay_mean")
         print(
             f"{str(r['run'])[:48]:48s} {str(r['policy']):10s} {str(r['scenario']):14s} "
-            f"{_fmt(r.get('delay_mean')):>10s} {_fmt(r.get('att_mean')):>10s} "
+            f"{_fmt(delay_val):>10s} {_fmt(r.get('att_mean')):>10s} "
             f"{_fmt(r.get('ttc_lt3_per_veh_km_mean')):>10s} {_fmt(r.get('n_mean')):>6s}"
         )
 
