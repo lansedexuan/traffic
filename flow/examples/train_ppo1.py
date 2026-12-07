@@ -18,6 +18,12 @@ from ray import tune,air
 from ray.rllib.models import ModelCatalog
 from flow.envs.multiagent.its_two_branch_model import ITSTwoBranchModel, register_its_two_branch_model
 
+# Research code lives in src/cotvts; keep flow/ as a thin vendored framework.
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_SRC = os.path.join(_ROOT, "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
+
 
 # TODO
 # import random, numpy as np, torch
@@ -280,12 +286,41 @@ def train_rllib(submodule, flags):
 
     # === 读取 ITS 相关开关 ===
     use_its = os.getenv("USE_ITS", "0") == "1"
+    use_pfcc = os.getenv("PFCC", "0") == "1"
     use_aug_obs = os.getenv("ITS_USE_AUG_OBS", "1") == "1"   # 默认 1：按原来“拼接预测”模式
+    if use_pfcc and use_its:
+        raise RuntimeError(
+            "PFCC=1 and USE_ITS=1 are mutually exclusive; PFCC wraps the "
+            "plain CoTV env and uses its own frozen GA-ACP checkpoint."
+        )
 
     # === 注册环境 + 自动注入 ITSPredictorWrapper ===
     create_env, gym_name = make_create_env(params=flow_params)
 
-    if use_its:
+    if use_pfcc:
+        def create_env_with_pfcc(config=None):
+            base_env = create_env(config)
+            from cotvts.control.pfcc_wrapper import PFCCWrapper
+            ckpt = os.getenv("PFCC_CKPT", "").strip()
+            if not ckpt:
+                raise ValueError("PFCC=1 requires PFCC_CKPT")
+            env_wrapped = PFCCWrapper(
+                base_env,
+                ckpt_path=ckpt,
+                lookahead=os.getenv("PFCC_LOOKAHEAD", "0") == "1",
+                pbrs=os.getenv("PFCC_PBRS", "1") == "1",
+                gamma=float(os.getenv("PFCC_GAMMA", "0.999")),
+                risk_lambda=float(os.getenv("PFCC_RISK_LAMBDA", "0.5")),
+                history_len=int(os.getenv("PFCC_HISTORY", "24")),
+                frame_skip=int(os.getenv("PFCC_FRAME_SKIP", "2")),
+                min_green_steps=int(os.getenv("PFCC_MIN_GREEN", "10")),
+            )
+            print(f"[PFCC] wrapped env {gym_name}; ckpt={ckpt}; "
+                  f"lookahead={env_wrapped.lookahead}, pbrs={env_wrapped.pbrs}")
+            return env_wrapped
+
+        register_env(gym_name, create_env_with_pfcc)
+    elif use_its:
         def create_env_with_its(config=None):
             """自动包裹纯在线 iTransformer 预测器"""
             base_env = create_env(config)

@@ -92,9 +92,16 @@ def select_tl_action(
     h = int(horizon)
     if h <= 0:
         raise ValueError("horizon must be positive")
-    acts = np.repeat(base[None, None, :], len(cand), axis=0)
-    acts = np.repeat(acts, h, axis=1)
-    acts[:, :, tl_index] = np.asarray(cand, dtype=np.float32)[:, None]
+    # One intervention at the current step, then hold (action 0). Repeating
+    # "switch=1" over the whole horizon is physically wrong: a signal cannot
+    # switch again during yellow, and it made lookahead toggle every 2 s.
+    acts = np.zeros((len(cand), h, base.shape[0]), dtype=np.float32)
+    acts[:, 0, :] = base[None, :]
+    acts[:, 0, tl_index] = np.asarray(cand, dtype=np.float32)
+    # CAV acceleration is a continuous action; keep its current value for the
+    # horizon as a simple reference (TL switches after step 0 are hold).
+    if base.shape[0] > 0:
+        acts[:, 1:, -1] = base[-1]
     xs = np.repeat(x, len(cand), axis=0)
     mean, quant = predict_fn(xs, acts)
     scores = score_forecast(

@@ -22,6 +22,7 @@ import argparse
 import glob
 import json
 import os
+import signal
 import sys
 import time
 from datetime import datetime
@@ -34,6 +35,49 @@ ROOT = Path(__file__).resolve().parents[1]
 for _p in (ROOT, ROOT / "flow" / "examples", ROOT / "src"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
+
+
+def _reap_sumo_children() -> None:
+    """Kill any SUMO child processes owned by this evaluation process."""
+    import signal
+    me = os.getpid()
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            stat = open(f"/proc/{name}/stat", "r").read().split()
+            ppid = int(stat[3])
+            if ppid != me:
+                continue
+            cmd = open(
+                f"/proc/{name}/cmdline", "rb"
+            ).read().replace(b"\0", b" ").decode("utf-8", "ignore")
+        except Exception:
+            continue
+        if "/sumo " in cmd:
+            try:
+                os.kill(int(name), signal.SIGKILL)
+            except Exception:
+                pass
+
+
+def _reap_sumo_for(marker: str) -> None:
+    """Kill SUMO processes whose command line contains ``marker``."""
+    import signal
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            cmd = open(
+                f"/proc/{name}/cmdline", "rb"
+            ).read().replace(b"\0", b" ").decode("utf-8", "ignore")
+        except Exception:
+            continue
+        if "/sumo " in cmd and marker in cmd:
+            try:
+                os.kill(int(name), signal.SIGKILL)
+            except Exception:
+                pass
 
 
 def load_flow_params(exp: str):
@@ -250,7 +294,10 @@ def main() -> int:
     # parse them (SUMO writes them incrementally and closes the XML at exit).
     sim = flow_params.get("sim") or flow_params.get("sim_params")
     sim.render = False
-    sim.restart_instance = True
+    # One fresh env per episode: restart_instance=True makes Flow start a
+    # second SUMO in reset() without closing the constructor's instance, which
+    # both leaks processes and replaces our fixed seed with a random one.
+    sim.restart_instance = False
 
     # Evaluation must never update the predictor.
     os.environ["ITS_TRAIN_PRED"] = "0"
@@ -262,14 +309,37 @@ def main() -> int:
     create_env, gym_name = make_create_env(params=flow_params, version=0)
 
     use_its = os.getenv("USE_ITS", "0") == "1"
-    print(f"[eval] USE_ITS={int(use_its)}, H_USED={os.getenv('ITS_H_USED', '3')}")
+    use_pfcc = os.getenv("PFCC", "0") == "1"
+    if use_pfcc and use_its:
+        raise RuntimeError("PFCC=1 and USE_ITS=1 are mutually exclusive")
+    print(f"[eval] USE_ITS={int(use_its)}, PFCC={int(use_pfcc)}, "
+          f"H_USED={os.getenv('ITS_H_USED', '3')}")
 
     def make_eval_env(seed: int):
         ep_dir = out_dir / f"seed_{seed}"
         ep_dir.mkdir(parents=True, exist_ok=True)
         sim.emission_path = str(ep_dir)
+        sim.restart_instance = False
+        sim.seed = int(seed)
+        os.environ["SUMO_SEED"] = str(int(seed))
         base = create_env()
-        if use_its:
+        if use_pfcc:
+            from cotvts.control.pfcc_wrapper import PFCCWrapper
+            ckpt = os.getenv("PFCC_CKPT", "").strip()
+            if not ckpt:
+                raise ValueError("PFCC=1 requires PFCC_CKPT")
+            env = PFCCWrapper(
+                base,
+                ckpt_path=ckpt,
+                lookahead=os.getenv("PFCC_LOOKAHEAD", "1") == "1",
+                pbrs=os.getenv("PFCC_PBRS", "0") == "1",
+                gamma=float(os.getenv("PFCC_GAMMA", "0.999")),
+                risk_lambda=float(os.getenv("PFCC_RISK_LAMBDA", "0.5")),
+                history_len=int(os.getenv("PFCC_HISTORY", "24")),
+                frame_skip=int(os.getenv("PFCC_FRAME_SKIP", "2")),
+                min_green_steps=int(os.getenv("PFCC_MIN_GREEN", "10")),
+            )
+        elif use_its:
             from flow.envs.multiagent.iTransformer import ITSPredictorWrapper
             env = ITSPredictorWrapper(
                 base,
@@ -401,6 +471,15 @@ def main() -> int:
             rec["steps"] = steps
         finally:
             env.close()
+            # Flow's close() does not always reap the SUMO child; force-kill
+            # the per-episode process so 20 episodes do not leave 20 servers.
+            try:
+                base = getattr(env, "env", env)
+                base.k.simulation.sumo_proc.kill()
+            except Exception:
+                pass
+            _reap_sumo_for(str(ep_dir))
+            _reap_sumo_children()
 
         # Files are complete after env.close(); prefer files created by the
         # seeded episode (exclude the wrapper's probe reset). If no new
@@ -481,6 +560,26 @@ def main() -> int:
         aggregate=aggregate,
         timestamp=ts,
     )
+    # Reap any SUMO child processes orphaned by Flow's reset/close path.
+    try:
+        marker = str(out_dir)
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                cmd = open(
+                    f"/proc/{name}/cmdline", "rb"
+                ).read().replace(b"\0", b" ").decode("utf-8", "ignore")
+            except Exception:
+                continue
+            if "/sumo " in cmd and marker in cmd:
+                try:
+                    os.kill(int(name), signal.SIGKILL)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
     summary_path = out_dir / "eval_summary.json"
     summary_path.write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"

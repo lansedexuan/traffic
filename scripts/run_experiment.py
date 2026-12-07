@@ -297,7 +297,8 @@ def main() -> int:
     run_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(cfg_path, run_dir / "config.yaml")
     (run_dir / "command.txt").write_text(" ".join(cmd) + "\n", encoding="utf-8")
-    _write_json(run_dir / "git.json", _git_info())
+    git_start = _git_info()
+    _write_json(run_dir / "git.json", git_start)
     _write_json(run_dir / "seed.json", _seed_info(seed))
     _write_json(run_dir / "host.json", _host_info())
     (run_dir / "pip_freeze.txt").write_text(
@@ -357,7 +358,7 @@ def main() -> int:
         "num_steps": num_steps,
         "config": str(cfg_path.relative_to(ROOT)) if cfg_path.is_relative_to(ROOT) else str(cfg_path),
         "config_sha256": config_hash,
-        "git": _git_info(),
+        "git": git_start,
         "started": started_iso,
         "finished": finished_iso,
         "duration_min": duration_min,

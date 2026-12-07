@@ -45,13 +45,17 @@ class PFCCWrapper:
         gamma: float = 0.999,
         risk_lambda: float = 0.5,
         history_len: int = 24,
+        frame_skip: int = 2,
+        min_green_steps: int = 10,
     ):
         object.__setattr__(self, "env", env)
         if runtime is None:
             ckpt_path = ckpt_path or os.getenv("PFCC_CKPT")
             if not ckpt_path:
                 raise ValueError("PFCCWrapper needs ckpt_path/PFCC_CKPT")
-            runtime = GAACPRuntime(ckpt_path)
+            runtime = GAACPRuntime(
+                ckpt_path, device=os.getenv("PFCC_DEVICE") or None
+            )
         self.runtime = runtime
         self.controller = PFCCController(
             runtime, PFCCConfig(
@@ -62,6 +66,10 @@ class PFCCWrapper:
         self.pbrs = bool(pbrs)
         self.gamma = float(gamma)
         self.history_len = int(history_len)
+        self.frame_skip = max(1, int(frame_skip))
+        self.min_green_steps = max(0, int(min_green_steps))
+        self._step_count = 0
+        self._last_switch: dict = {}
         self._aids: list[str] = []
         self._hist: dict = {}
         self._pbrs: list[PBRSState] = []
@@ -101,6 +109,14 @@ class PFCCWrapper:
             for i, aid in enumerate(self._aids)
         }
         self._pbrs = [PBRSState(self.gamma) for _ in self._aids]
+        self._step_count = 0
+        self._last_switch = {
+            aid: -self.min_green_steps for aid in self._aids
+        }
+        self._phi_prev = (
+            self._potentials(self._history_matrix(), self._reference_action())
+            if self.pbrs else None
+        )
 
     def _features(self) -> np.ndarray:
         return get_real_features(
@@ -143,6 +159,16 @@ class PFCCWrapper:
             )
         return vec
 
+    def _switch_allowed(self, aid: str, idx: int) -> bool:
+        try:
+            yellow = getattr(self.env, "currently_yellow", None)
+            if yellow is not None and int(yellow[idx]) == 1:
+                return False
+        except Exception:
+            pass
+        return (self._step_count - self._last_switch.get(aid, -10**9)
+                >= self.min_green_steps)
+
     def _reference_action(self) -> np.ndarray:
         # State-only reference: hold every TL phase, zero CAV acceleration.
         return np.zeros(self.runtime.config.n_actions, dtype=np.float32)
@@ -166,28 +192,40 @@ class PFCCWrapper:
         hist = self._history_matrix()
         base_vec = self._action_vector(action_dict)
 
-        if self.lookahead:
+        # Make planner decisions on the same 2 s frame grid as the training
+        # data; otherwise the policy is overridden every 1 s.
+        act_update = ((self._step_count + 1) % self.frame_skip == 0)
+        if self.lookahead and act_update:
             vec = self.controller.select_signal_actions(
                 hist, base_vec, n_tl=len(self._aids)
             )
             for i, aid in enumerate(self._aids):
-                action_dict[aid] = int(round(float(vec[i])))
+                chosen = int(round(float(vec[i])))
+                if chosen == 1 and not self._switch_allowed(aid, i):
+                    chosen = 0
+                if chosen == 1:
+                    self._last_switch[aid] = self._step_count
+                action_dict[aid] = chosen
 
         ref = self._reference_action()
-        phi_before = self._potentials(hist, ref) if self.pbrs else None
+        phi_before = self._phi_prev
 
         ret = self.env.step(action_dict)
         unpacked, n_out = _unpack_step(ret)
         obs, rewards, terminateds, truncateds, infos = unpacked
 
-        feat = self._features()
-        cpa = self._c_per_agent
-        for i, aid in enumerate(self._aids):
-            self._hist[aid].append(feat[i * cpa:(i + 1) * cpa].copy())
+        self._step_count += 1
+        update_frame = (self._step_count % self.frame_skip == 0)
+        if update_frame:
+            feat = self._features()
+            cpa = self._c_per_agent
+            for i, aid in enumerate(self._aids):
+                self._hist[aid].append(feat[i * cpa:(i + 1) * cpa].copy())
 
-        if self.pbrs:
+        if self.pbrs and update_frame:
             hist_next = self._history_matrix()
             phi_after = self._potentials(hist_next, ref)
+            self._phi_prev = phi_after
             for i, aid in enumerate(self._aids):
                 if isinstance(rewards, dict) and aid in rewards:
                     rewards[aid] = float(rewards[aid]) + (
