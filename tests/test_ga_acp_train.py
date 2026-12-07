@@ -3,6 +3,8 @@ import numpy as np
 
 from cotvts.predictors.train import (
     _metrics,
+    _split_mask,
+    _split_masks,
     _variable_indices,
     evaluate_ga_acp,
     train_ga_acp,
@@ -17,6 +19,15 @@ def test_variable_indices_follow_collector_layout():
         [2, 6, 10, 14],
         [3, 7, 11, 15],
     ]
+
+
+def test_split_masks_by_episode():
+    ep = np.repeat(np.arange(5), 2)  # 10 windows, 5 episodes
+    train, val = _split_masks(10, 0.4, ep)
+    assert val.tolist() == [False] * 6 + [True] * 4
+    assert train.tolist() == [True] * 6 + [False] * 4
+    assert _split_mask(10, "all", 0.4, ep).all()
+    assert _split_mask(10, "train", 0.4, ep).tolist() == train.tolist()
 
 
 def test_metrics_per_variable_uses_agent_blocks():

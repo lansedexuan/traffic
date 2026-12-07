@@ -70,6 +70,10 @@ def main() -> int:
     ev.add_argument("--ckpt", required=True)
     ev.add_argument("--bs", type=int, default=256)
     ev.add_argument("--device", default=None)
+    ev.add_argument("--split", choices=["val", "train", "all"], default="val",
+                    help="held-out episode split for an in-domain npz; "
+                         "use 'all' for a separately collected test npz")
+    ev.add_argument("--val-frac", type=float, default=None)
     ev.add_argument("--out-json", default=None)
 
     args = p.parse_args()
@@ -84,7 +88,8 @@ def main() -> int:
         _print_metrics(ckpt["val_metrics"])
     else:
         m = evaluate_ga_acp(args.data, args.ckpt, batch_size=args.bs,
-                            device=args.device)
+                            device=args.device, split=args.split,
+                            val_frac=args.val_frac)
         _print_metrics(m)
         if args.out_json:
             save_metrics(m, args.out_json)

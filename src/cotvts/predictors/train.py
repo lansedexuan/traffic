@@ -37,6 +37,10 @@ def load_npz(path: str) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray], d
         "frame_interval": int(d["frame_interval"]) if "frame_interval" in d.files else None,
         "seed": int(d["seed"]) if "seed" in d.files else None,
     }
+    if "episode_ids" in d.files:
+        meta["episode_ids"] = np.asarray(d["episode_ids"], dtype=np.int64)
+    else:
+        meta["episode_ids"] = None
     return X, Y, A, meta
 
 
@@ -103,6 +107,39 @@ def _metrics(
                 overall_mae=float(np.mean(np.abs(pred - target))))
 
 
+def _split_masks(n: int, val_frac: float,
+                 episode_ids: Optional[np.ndarray]):
+    """Chronological-by-episode split, avoiding overlapping-window leakage."""
+    if (episode_ids is not None and len(episode_ids) == n
+            and len(np.unique(episode_ids)) >= 2):
+        eps = np.unique(episode_ids)
+        n_val = max(1, int(round(len(eps) * val_frac)))
+        n_val = min(n_val, len(eps) - 1)
+        val_eps = set(eps[-n_val:].tolist())
+        val_mask = np.array([int(e) in val_eps for e in episode_ids])
+        train_mask = ~val_mask
+        if train_mask.any() and val_mask.any():
+            return train_mask, val_mask
+    n_train = max(1, int(n * (1.0 - val_frac)))
+    n_train = min(n_train, n - 1)
+    train_mask = np.zeros(n, dtype=bool)
+    train_mask[:n_train] = True
+    val_mask = ~train_mask
+    return train_mask, val_mask
+
+
+def _split_mask(n: int, split: str, val_frac: float,
+                episode_ids: Optional[np.ndarray]):
+    if split == "all":
+        return np.ones(n, dtype=bool)
+    train_mask, val_mask = _split_masks(n, val_frac, episode_ids)
+    if split == "train":
+        return train_mask
+    if split == "val":
+        return val_mask
+    raise ValueError(f"unknown split: {split}")
+
+
 def train_ga_acp(
     data_path: str,
     ckpt_path: str,
@@ -135,11 +172,9 @@ def train_ga_acp(
         raise ValueError(f"A shape {A.shape} incompatible with X/Y")
     n_actions = int(A.shape[2])
 
-    n_train = max(1, int(N * (1.0 - val_frac)))
-    if n_train >= N:
-        n_train = N - 1
-    Xtr, Ytr, Atr = X[:n_train], Y[:n_train], A[:n_train]
-    Xva, Yva, Ava = X[n_train:], Y[n_train:], A[n_train:]
+    train_mask, val_mask = _split_masks(N, val_frac, meta.get("episode_ids"))
+    Xtr, Ytr, Atr = X[train_mask], Y[train_mask], A[train_mask]
+    Xva, Yva, Ava = X[val_mask], Y[val_mask], A[val_mask]
 
     mean = Xtr.reshape(-1, C).mean(axis=0)
     std = Xtr.reshape(-1, C).std(axis=0) + 1e-6
@@ -165,6 +200,7 @@ def train_ga_acp(
 
     best_val = None
     best_state = None
+    best_metrics = None
     history = []
     for ep in range(1, epochs + 1):
         model.train()
@@ -199,6 +235,7 @@ def train_ga_acp(
         print(f"[ga_acp] ep{ep:02d} loss={train_loss:.5f} val_mae={val_mae:.5f}")
         if best_val is None or val_mae < best_val:
             best_val = val_mae
+            best_metrics = m
             best_state = {k: v.detach().cpu().clone()
                           for k, v in model.state_dict().items()}
 
@@ -210,7 +247,8 @@ def train_ga_acp(
         "state_dict": model.state_dict(),
         "norm": {"mean": mean, "std": std},
         "meta": meta,
-        "val_metrics": m,
+        "val_frac": val_frac,
+        "val_metrics": best_metrics if best_metrics is not None else m,
         "history": history,
     }
     Path(ckpt_path).parent.mkdir(parents=True, exist_ok=True)
@@ -224,6 +262,8 @@ def evaluate_ga_acp(
     ckpt_path: str,
     batch_size: int = 256,
     device: Optional[str] = None,
+    split: str = "val",
+    val_frac: Optional[float] = None,
 ) -> dict:
     device = device or ("cuda:0" if torch.cuda.is_available() else "cpu")
     X, Y, A, meta = load_npz(data_path)
@@ -238,6 +278,13 @@ def evaluate_ga_acp(
     std = payload["norm"]["std"]
     if A is None:
         A = np.zeros((N, H, cfg.n_actions), dtype=np.float32)
+    if val_frac is None:
+        val_frac = float(payload.get("val_frac", 0.2))
+    mask = _split_mask(N, split, val_frac, meta.get("episode_ids"))
+    X, Y, A = X[mask], Y[mask], A[mask]
+    if len(X) == 0:
+        raise ValueError(f"split={split!r} selected no samples")
+    N = len(X)
     Xn = (X - mean) / std
     preds = []
     with torch.no_grad():
@@ -248,6 +295,7 @@ def evaluate_ga_acp(
     pred = np.concatenate(preds, axis=0) * std + mean
     m = _metrics(pred, Y, X[:, -1, :], meta.get("C_per_agent"))
     m["n"] = int(N)
+    m["split"] = split
     return m
 
 

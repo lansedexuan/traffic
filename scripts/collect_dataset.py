@@ -74,7 +74,8 @@ def main() -> int:
         "name": out.stem,
         "path": str(out.relative_to(ROOT)) if out.is_relative_to(ROOT) else str(out),
         "sha256": _sha256(out),
-        "shape": {k: list(d[k].shape) for k in ("X", "Y", "A") if k in d.files},
+        "shape": {k: list(d[k].shape)
+                  for k in ("X", "Y", "A", "episode_ids") if k in d.files},
         "meta": {k: (int(d[k]) if np.ndim(d[k]) == 0 else None)
                  for k in ("L", "H", "C", "C_per_agent", "frame_interval",
                            "action_dim", "seed") if k in d.files},

@@ -429,15 +429,37 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
 
     env.close()
 
-    X_arr, Y_arr, _ = make_windows_from_trajectories(
-        trajectories, L=L, H=H, stride=1
+    # Slice per episode so episode ids stay aligned with windows.  A single
+    # concatenated call would lose the episode boundary and make honest
+    # held-out-episode splits impossible.
+    X_list, Y_list, A_list, ep_ids = [], [], [], []
+    for ep_i, (traj, act) in enumerate(
+        zip(trajectories, action_trajectories)
+    ):
+        Xi, Yi, _ = make_windows_from_trajectories(
+            [traj], L=L, H=H, stride=1
+        )
+        Ai = make_action_windows(act, L=L, H=H, stride=1)[0]
+        if Xi.shape[0] != Ai.shape[0]:
+            raise RuntimeError(
+                f"episode {ep_i}: feature/action window count mismatch "
+                f"{Xi.shape[0]} vs {Ai.shape[0]}"
+            )
+        X_list.append(Xi)
+        Y_list.append(Yi)
+        A_list.append(Ai)
+        ep_ids.append(np.full(Xi.shape[0], ep_i, dtype=np.int32))
+    X_arr = np.concatenate(X_list, axis=0) if X_list else np.empty(
+        (0, L, 0), dtype=np.float32
     )
-    A_list = [
-        make_action_windows(at, L=L, H=H, stride=1)[0]
-        for at in action_trajectories
-    ]
+    Y_arr = np.concatenate(Y_list, axis=0) if Y_list else np.empty(
+        (0, H, 0), dtype=np.float32
+    )
     A_arr = np.concatenate(A_list, axis=0) if A_list else np.empty(
         (0, H, action_dim or 0), dtype=np.float32
+    )
+    episode_ids = np.concatenate(ep_ids, axis=0) if ep_ids else np.empty(
+        (0,), dtype=np.int32
     )
     if X_arr.shape[0] == 0:
         raise RuntimeError(
@@ -461,6 +483,7 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
         X=X_arr,
         Y=Y_arr,
         A=A_arr,
+        episode_ids=episode_ids,
         L=L,
         H=H,
         C=C_total,
