@@ -18,6 +18,7 @@ from collections import deque
 from typing import Optional
 
 import numpy as np
+from ray.rllib.env import MultiAgentEnv
 
 from .features import build_tl_edge_map, get_real_features, resolve_tl_ids
 from .ga_acp_runtime import GAACPRuntime
@@ -34,7 +35,7 @@ def _unpack_step(ret):
     raise RuntimeError(f"Unexpected env.step return length: {len(ret)}")
 
 
-class PFCCWrapper:
+class PFCCWrapper(MultiAgentEnv):
     def __init__(
         self,
         env,
@@ -50,6 +51,7 @@ class PFCCWrapper:
         phi_scale: float = 1.0,
     ):
         object.__setattr__(self, "env", env)
+        super().__init__()
         if runtime is None:
             ckpt_path = ckpt_path or os.getenv("PFCC_CKPT")
             if not ckpt_path:
@@ -80,6 +82,8 @@ class PFCCWrapper:
         self._c_per_agent = int(runtime.config.c_per_tl)
 
     def __getattr__(self, name):
+        if name == "env":
+            raise AttributeError("PFCCWrapper.env not set yet")
         return getattr(self.env, name)
 
     @property
@@ -228,6 +232,13 @@ class PFCCWrapper:
             hist_next = self._history_matrix()
             phi_after = self._potentials(hist_next, ref)
             self._phi_prev = phi_after
+            if os.getenv("PFCC_DEBUG") == "1" and self._step_count < 8:
+                with open("/tmp/pfcc_debug.txt", "a") as f:
+                    f.write(f"step={self._step_count} before={phi_before} "
+                            f"after={phi_after}\n")
+            if os.getenv("PFCC_DEBUG") == "1" and self._step_count < 8:
+                print(f"[PFCC][debug] step={self._step_count} "
+                      f"phi_before={phi_before} phi_after={phi_after}")
             for i, aid in enumerate(self._aids):
                 if isinstance(rewards, dict) and aid in rewards:
                     rewards[aid] = float(rewards[aid]) + (

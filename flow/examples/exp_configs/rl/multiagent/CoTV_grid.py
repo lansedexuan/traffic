@@ -174,9 +174,19 @@ from ray.tune.registry import register_env
 
 # 读取环境变量
 USE_ITS = int(os.environ.get("USE_ITS", "0")) == 1
+USE_PFCC = int(os.environ.get("PFCC", "0")) == 1
 ITS_CKPT = os.environ.get("ITS_CKPT", "")
 ITS_H_USED = int(os.environ.get("ITS_H_USED", "3"))
 ITS_C_PER_AGENT = int(os.environ.get("ITS_C_PER_AGENT", "16"))  # 每个 TL 的 C，默认 16
+
+# Research package lives in <repo>/src; Ray workers may import this config
+# module without train_ppo1's sys.path setup.
+import sys
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__),
+                                     "..", "..", "..", "..", ".."))
+_SRC = os.path.join(_ROOT, "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
 
 def _force_box_f32(space: Box) -> Box:
     if isinstance(space, Box) and space.dtype != np.float32:
@@ -206,6 +216,24 @@ _its_printed = False
 def create_env_with_its(env_config):
     global _its_printed
     base = create_env(env_config)
+
+    if USE_PFCC:
+        from cotvts.control.pfcc_wrapper import PFCCWrapper
+        ckpt = os.environ.get("PFCC_CKPT", "").strip()
+        if not ckpt:
+            raise ValueError("PFCC=1 requires PFCC_CKPT")
+        return PFCCWrapper(
+            base,
+            ckpt_path=ckpt,
+            lookahead=os.environ.get("PFCC_LOOKAHEAD", "0") == "1",
+            pbrs=os.environ.get("PFCC_PBRS", "1") == "1",
+            gamma=float(os.environ.get("PFCC_GAMMA", "0.999")),
+            risk_lambda=float(os.environ.get("PFCC_RISK_LAMBDA", "0.5")),
+            history_len=int(os.environ.get("PFCC_HISTORY", "24")),
+            frame_skip=int(os.environ.get("PFCC_FRAME_SKIP", "2")),
+            min_green_steps=int(os.environ.get("PFCC_MIN_GREEN", "10")),
+            phi_scale=float(os.environ.get("PFCC_PHI_SCALE", "1.0")),
+        )
 
     # 读取 rllib 注入的 worker 索引（local worker=0，远程=1,2,...）
     worker_idx = getattr(env_config, "worker_index", 0)
