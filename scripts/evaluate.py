@@ -250,7 +250,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Deterministic CoTV evaluation.")
     parser.add_argument("--checkpoint", default=None,
                         help="Ray checkpoint directory (required for --policy checkpoint)")
-    parser.add_argument("--policy", choices=["checkpoint", "fixedtime"],
+    parser.add_argument("--policy", choices=["checkpoint", "fixedtime", "fixedtime_cav"],
                         default="checkpoint",
                         help="checkpoint policy or fixed-time baseline")
     parser.add_argument("--cycle-seconds", type=float, default=60.0,
@@ -266,7 +266,7 @@ def main() -> int:
     args = parser.parse_args()
 
     checkpoint = None
-    if args.policy == "checkpoint":
+    if args.policy in ("checkpoint", "fixedtime_cav"):
         if not args.checkpoint:
             print("[ERROR] --checkpoint is required for --policy checkpoint")
             return 2
@@ -359,7 +359,7 @@ def main() -> int:
     policy_tl = None
     policy_cav = None
 
-    if args.policy == "checkpoint":
+    if args.policy in ("checkpoint", "fixedtime_cav"):
         from ray.rllib.policy.policy import Policy
 
         try:
@@ -408,7 +408,7 @@ def main() -> int:
             ret = env.reset(seed=seed)
             obs = ret[0] if isinstance(ret, tuple) else ret
 
-            if ep == 0 and args.policy == "checkpoint":
+            if ep == 0 and args.policy in ("checkpoint", "fixedtime_cav"):
                 try:
                     env_obs = (
                         env.observation_space.shape[0]
@@ -436,7 +436,7 @@ def main() -> int:
             while not done_all and steps < max_steps:
                 steps += 1
                 actions = {}
-                if args.policy == "fixedtime":
+                if args.policy in ("fixedtime", "fixedtime_cav"):
                     for aid in obs:
                         if aid == "__all__":
                             continue
@@ -445,7 +445,15 @@ def main() -> int:
                             tl_timer[aid] = 0 if switch else tl_timer.get(aid, 0) + 1
                             actions[aid] = switch
                         else:
-                            actions[aid] = np.zeros(1, dtype=np.float32)
+                            if args.policy == "fixedtime_cav":
+                                actions[aid] = _strip_action(
+                                    policy_cav.compute_single_action(
+                                        np.asarray(obs[aid], dtype=np.float32),
+                                        explore=False,
+                                    )
+                                )
+                            else:
+                                actions[aid] = np.zeros(1, dtype=np.float32)
                 else:
                     for aid, ob in obs.items():
                         if aid == "__all__":
@@ -549,7 +557,7 @@ def main() -> int:
     summary = dict(
         checkpoint=str(checkpoint) if checkpoint is not None else None,
         policy=args.policy,
-        cycle_seconds=args.cycle_seconds if args.policy == "fixedtime" else None,
+        cycle_seconds=args.cycle_seconds if args.policy in ("fixedtime", "fixedtime_cav") else None,
         scenario=scenario,
         use_its=use_its,
         its_ckpt=os.getenv("ITS_CKPT", ""),
