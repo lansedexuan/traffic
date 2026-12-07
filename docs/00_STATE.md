@@ -66,9 +66,9 @@
 **CoTV 原文复现对比（1×1，2026-12-07）**：
 
 - 本项目 E00 seed42：ATT 48.78、Delay **7.87（论文口径：duration−routeLength/v*；SUMO timeLoss=5.48）**、Fuel 8.46、CO₂ 196.76、TTC 32.35。
-- 原文 CoTV（Table III，18 episodes）：48.42 / 7.50 / 8.44 / 196.42 / 30.11。
+- 原文 CoTV（正式版 Table III，p.10509，18 episodes；DOI 10.1109/TITS.2023.3276416）：48.42 / 7.50 / 8.44 / 196.42 / 30.11；与 arXiv v2 数值逐项一致。
 - 结论：五项指标差 0.2–7.4%，**复现可信**；Delay 必须用论文口径，不能拿 SUMO timeLoss 5.48 与原文 7.50 直接比。
-- 详见 `papers/CoTV_reproduction_comparison.md`。
+- 详见 `papers/CoTV_reproduction_comparison.md`；正式版 PDF：`papers/CoTV_2023_TITS_published.pdf`。
 
 ## 6. 已知阻塞 / 风险
 

@@ -204,3 +204,12 @@
 - 1×1 复现结论更新：ATT +0.75%、Delay +4.92%、Fuel +0.21%、CO₂ +0.17%、TTC +7.44%，五项均在 0.2–7.4% 内；相对原文 Baseline 的改善方向/幅度一致。
 - seed43 第一次运行在 iter17 出现 TraCI connection refused / worker 重启，停在 iter17；已停止并记录 `aborted`，重新启动。seed44 待 seed43 完成后运行。
 - 上游 `git clone` 因远端 EOF 失败；zip 重试中，论文对比以 PDF Table III 为准。
+
+---
+
+## 2026-12-07 — 正式版 CoTV PDF（Zotero）入库并核对 Table III
+
+- 用户提供 Zotero 正式版 PDF：`/home/dk/Zotero/storage/KXKZE4DQ/...pdf`；已复制为 `papers/CoTV_2023_TITS_published.pdf`，并提取文本。
+- 正式版：IEEE T-ITS, Vol. 24, No. 10, Oct. 2023, pp. 10501–10512；DOI 10.1109/TITS.2023.3276416。
+- Table III（p.10509，PDF 中为图片）与 arXiv v2 文本逐项核对：1×1/1×6/Dublin 的 Baseline/FlowCAV/PressLight/GLOSA/CoTV 数值完全一致。
+- 对比报告与 README 已改为以正式版为准；arXiv 文本仍用于表格数字提取。

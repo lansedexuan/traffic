@@ -46,7 +46,7 @@
 
 | # | 论文 | venue/年 | 链接 | 读什么 |
 |---|---|---|---|---|
-| 1 | CoTV: Cooperative Control for Traffic Light Signals and CAVs | IEEE T-ITS 2023 | arXiv:2201.13143；代码 github.com/Guojyjy/CoTV；**原文/对比见 `papers/CoTV_reproduction_comparison.md`** | 环境/动作/奖励/训练协议；复现基线 |
+| 1 | CoTV: Cooperative Control for Traffic Light Signals and CAVs | IEEE T-ITS 2023, 24(10):10501–10512, DOI 10.1109/TITS.2023.3276416 | arXiv:2201.13143；正式版 `papers/CoTV_2023_TITS_published.pdf`；代码 github.com/Guojyjy/CoTV；**对比见 `papers/CoTV_reproduction_comparison.md`** | 环境/动作/奖励/训练协议；复现基线 |
 | 2 | iTransformer: Inverted Transformers Are Effective for Time Series Forecasting | ICLR 2024 | arXiv:2310.06625；代码 github.com/thuml/iTransformer | 变量 token、反转注意力；对齐官方实现 |
 | 3 | PatchTST | ICLR 2023 | arXiv:2211.14730 | patch/通道独立；强 baseline |
 | 4 | STAEformer | CIKM 2023 | arXiv:2308.10425 | 自适应时空嵌入；必比 baseline |

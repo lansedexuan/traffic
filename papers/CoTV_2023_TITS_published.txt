@@ -1,0 +1,806 @@
+IEEE TRANSACTIONS ON INTELLIGENT TRANSPORTATION SYSTEMS, VOL. 24, NO. 10, OCTOBER 2023                                                                10501
+
+
+
+
+   CoTV: Cooperative Control for Traffic Light
+Signals and Connected Autonomous Vehicles Using
+           Deep Reinforcement Learning
+                 Jiaying Guo , Graduate Student Member, IEEE, Long Cheng , Senior Member, IEEE,
+                                      and Shen Wang , Senior Member, IEEE
+
+
+
+   Abstract— The target of reducing travel time only is insufficient         be enhanced by avoiding potential collisions to save lives. Last
+to support the development of future smart transportation sys-               but not least, to achieve those sustainable traffic goals, easy-
+tems. To align with the United Nations Sustainable Development               to-deploy ITS infrastructure is critical.
+Goals (UN-SDG), a further reduction of fuel and emissions,
+improvements of traffic safety, and the ease of infrastructure                  Most existing research in sustainable urban traffic control
+deployment and maintenance should also be considered. Different              adjusts either traffic light signals or vehicle speed. Traffic
+from existing work focusing on optimizing the control in either              light signal controllers dynamically select the best timing plan
+traffic light signal (to improve the intersection throughput),               according to the real-time traffic. As shown in Fig.1, this can
+or vehicle speed (to stabilize the traffic), this paper presents a           directly increase the intersection throughput, thus reducing
+multi-agent Deep Reinforcement Learning (DRL) system called
+CoTV, which Cooperatively controls both Traffic light signals and            travel time as well as energy consumption and emissions. CAV
+Connected Autonomous Vehicles (CAV). Therefore, our CoTV                     can proactively control vehicles’ acceleration, as shown in
+can well balance the reduction of travel time, fuel, and emissions.          Fig. 1, to achieve more stable traffic nearby with relatively
+CoTV is also scalable to complex urban scenarios by cooperating              higher driving velocity (i.e., lower fuel consumption and gas
+with only one CAV that is nearest to the traffic light controller            emissions) and keep a safe distance [2] from the surrounding
+on each incoming road. This avoids costly coordination between
+traffic light controllers and all possible CAVs, thus leading to             traffic (i.e., longer time-to-collision). Recent research from
+the stable convergence of training CoTV under the large-scale                the transportation domain attempts to explore the potential of
+multi-agent scenario. We describe the system design of CoTV                  joint control for both traffic light signals and vehicle speed.
+and demonstrate its effectiveness in a simulation study using                Methodologies used in such research include mixed-integer
+SUMO under various grid maps and realistic urban scenarios                   linear programming [3], the enumeration method and the
+with mixed-autonomy traffic.
+                                                                             pseudo-spectral method [4]. However, these methods may
+  Index Terms— Deep reinforcement learning, multi-agent sys-                 not perform well in realistic traffic scenarios because their
+tem, connected autonomous vehicles, mixed-autonomy traffic.
+                                                                             deterministic traffic control decisions are insufficient to deal
+                                                                             with a fast-changing urban environment [5].
+                         I. I NTRODUCTION                                       Unlike the aforementioned traditional methods, many
+                                                                             researchers nowadays have demonstrated the great potential of
+D     EVELOPING the next generation Intelligent Transporta-
+      tion Systems (ITS) is one of the key ways to achieve
+the United Nations Sustainable Development Goals (UN-SDG)
+                                                                             DRL in solving traffic control challenges under complex urban
+                                                                             scenarios. For instance, inspired by the traditional traffic signal
+[1]. In particular, firstly, sustainable traffic requires higher             control method MaxPressure [6], PressLight [7] can achieve
+efficiency to reduce enormous monetary losses caused by                      even better traffic efficiency improvements under various
+excessive traffic delays. Secondly, more eco-friendly driving                urban scenarios using DRL. Moreover, the DRL-based traffic
+should be encouraged to decrease fuel consumption and gas                    signal control can also reduce the waiting time of specific
+emissions (mainly CO2 ). Thirdly, traffic safety is one of the               vehicles in emergency situations in which traffic condition
+key indicators for sustainable traffic, inherently, which should             varies quickly [8]. On the other hand, efficient and effective
+                                                                             CAV speed control can stabilize traffic in many complex and
+  Manuscript received 31 January 2022; revised 20 July 2022,                 changing road scenarios using DRL [9], which is traditionally
+8 December 2022, and 14 February 2023; accepted 3 May 2023. Date             difficult using optimization-based controllers. However, there
+of publication 5 June 2023; date of current version 4 October 2023. This
+work was supported by the School of Computer Science and Beijing-Dublin      is a lack of research using DRL for the joint control of both
+International College, University College Dublin. The Associate Editor for   urban intersection signals and vehicle speed. This DRL-based
+this article was H. Farah. (Corresponding author: Shen Wang.)                joint control is challenging due to the difficulty of designing
+  Jiaying Guo and Shen Wang are with the School of Computer Science,
+University College Dublin, Dublin 4, D04 V1W8 Ireland (e-mail: jiaying.      a proper cooperation scheme for two different agent types
+guo@ucdconnect.ie; shen.wang@ucd.ie).                                        (i.e., traffic light controllers and CAV). Moreover, the high
+  Long Cheng is with the School of Control and Computer Engineering,         unpredictability of urban mixed-autonomy traffic makes it even
+North China Electric Power University, Beijing 102206, China (e-mail:
+lcheng@ncepu.edu.cn).                                                        harder to converge within a reasonable number of training
+  Digital Object Identifier 10.1109/TITS.2023.3276416                        iterations.
+     This work is licensed under a Creative Commons Attribution 4.0 License. For more information, see https://creativecommons.org/licenses/by/4.0/
+10502                                                 IEEE TRANSACTIONS ON INTELLIGENT TRANSPORTATION SYSTEMS, VOL. 24, NO. 10, OCTOBER 2023
+
+
+
+                                                                                      This idea is inspired by platooning can increase intersec-
+                                                                                      tion throughput [13], as the leading vehicle in a certain
+                                                                                      road has the great potential to form a platoon with the
+                                                                                      rest vehicles on the same road. We also demonstrate that
+                                                                                      compared with coordinating all CAVs (CoTV*), CoTV
+                                                                                      does not compromise efficiency improvement while sig-
+                                                                                      nificantly reducing the training time and resources used.
+                                                                                   • Efficient communication exchange schemes between
+                                                                                      CAV and traffic light controllers. The amount of
+                                                                                      state information exchanged between CAV and traffic
+                                                                                      light controllers of CoTV is small. As shown in Fig.2,
+                                                                                      the communication schemes between two agents are
+Fig. 1. The illustration of the motivation and goals of our proposed system           designed to exchange the speed, acceleration, and loca-
+CoTV. Traditionally, traffic light controllers can increase the intersection          tion of CAVs and the current signal phase of traffic
+throughput, thus reducing the travel time and fuel. While CAV adjusts its
+speed to reduce the fuel, thus maintaining a safe time gap to its surrounding
+                                                                                      light controllers. The information exchanged requires less
+traffic. Our CoTV coordinates these two different types of agents to achieve          than 100 Kbps transmission rate, which can be well
+a more comprehensive set of the goals of sustainable traffic.                         handled using Vehicle-To-Vehicle (V2V) and Vehicle-
+                                                                                      To-Infrastructure (V2I) communication infrastructure,
+                                                                                      as their IEEE 802.11p standard supports a bandwidth
+   To overcome the limitations mentioned above, we propose                            of 3 Mbps to 20 Mbps [14].
+CoTV: a multi-agent DRL-based system that can cooperatively                        This paper extends our previous work [15] with the follow-
+control traffic light signals and CAV, which is also open-                      ing improvements: 1) CoTV is more scalable as the number
+sourced here.1 CoTV well balances the advantages of both                        of its controlled CAVs is significantly reduced. 2) The state
+traffic light controllers and CAV to achieve more sustainable                   and reward of CoTV DRL agents are simplified, thus leading
+traffic, as shown in Fig.1. Concretely, the contributions of our                to more efficient agent communication for easy deployment.
+work are as follows:                                                            3) CoTV is validated on more realistic urban scenarios under
+   • Effective cooperation schemes between CAVs and                             different CAV penetration rates. 4) Traffic safety of CoTV
+      traffic light controllers. Different from the method-                     is also evaluated using the metric time-to-collision [16]. 5)
+      ology in the literature on Multi-Agent Reinforcement                      Action-dependent and independent MARL approaches are
+      Learning (MARL) for traffic control, instead of using                     compared to demonstrate the advance of CoTV in policy
+      action-dependent design [10] (i.e., the action of one                     training and traffic improvements.
+      agent depends on the action of other agents in the
+      shared environment), our cooperation schemes rely on                                           II. R ELATED W ORKS
+      the exchange of states between agents within the range of
+      one intersection, including the traffic light controller and              A. Control for Either Traffic Light Signals or Vehicle Speed
+      approaching CAVs. This so-called “action-independent                         Most existing research in sustainable urban traffic control
+      MARL” [11] can work in our CoTV as the objective of                       adjusts either traffic light signals or vehicle speed. Sydney
+      traffic light controller and CAV for the traffic improve-                 Coordinated Adaptive Traffic System (SCATS) [17] is one
+      ment are inherently complementary (i.e., rather than                      of the earliest and most widely applied traffic light signal
+      overlapping: all improving travel time or reducing fuel).                 control systems. It can dynamically select the best signal plan
+      Thus, CoTV takes advantage of the simplicity of “action-                  from pre-defined candidates that can achieve better intersection
+      independent MARL” design on DRL training and keeps                        throughput. Varaiya [6] proposed a traffic light signal control
+      the effectiveness of CoTV in improving traffic under                      scheme named MaxPressure, which was proven to maximize
+      various scenarios. The cooperation schemes of CoTV                        the throughput of the entire road network, with each traffic
+      are shown to facilitate training convergence, which is                    light controller receiving local traffic information. On the other
+      challenging for independent MARL that does not include                    hand, the field experiments in [18] prove that a well-designed
+      any cooperation (either state or action). Specifically, our               speed control of CAV can stabilize traffic and is beneficial
+      CoTV using Proximal Policy Optimization (PPO) [12]                        to reduce braking times and fuel consumption. Green Light
+      obtains up to 30% reduction in both travel time and                       Optimal Speed Advisory (GLOSA) system guides CAV to
+      fuel consumption & CO2 emissions under varying CAV                        adjust its speed according to the current traffic signal phase
+      penetration rates.                                                        and the distance to its approaching intersection [19]. However,
+   • Scalable to complex urban scenarios by avoiding                            these traffic control optimization approaches rely on determin-
+      cooperation with excessive CAV agents. Compared with                      istic formulations, which are not flexible enough to improve
+      controlling all possible CAVs using MARL, the traffic                     ever-changing realistic traffic.
+      light controller in our CoTV selects the closest CAV to                      DRL has been used to cope with complex traffic envi-
+      the intersection on each incoming road as the CAV agent.                  ronments, promising better urban traffic. PressLight [7] is a
+                                                                                DRL-based model using Deep Q-learning (DQN). It collects
+  1 https://github.com/Guojyjy/CoTV                                             local real-time traffic information inspired by the traditional
+GUO et al.: CoTV: COOPERATIVE CONTROL FOR TRAFFIC LIGHT SIGNALS AND CAVs USING DRL                                                               10503
+
+
+
+
+Fig. 2. The DRL design of CoTV. Two types of agents, traffic light controllers and CAV interact with the environment according to the state information
+exchanged via V2X communications.
+
+
+
+method MaxPressure [6] while achieving more improvement                      environment simultaneously, which makes it challenging for
+on traffic efficiency than MaxPressure. Wu et al. [9] extended               a stable training convergence. (2) A large number of agents
+the field experiments in [18] using the Trust Region Policy                  (particularly CAV agents) cause scalability issues due to an
+Optimization (TRPO) method for training CAVs in a simulated                  excessive computational cost of joint action. (3) It is uncertain
+experiment. The used DRL-based vehicle speed controller sur-                 to which level should the reward of agents be assessed: individ-
+passes traditional optimization controllers on traffic improve-              ual junctions, regional areas, or global networks. For example,
+ment. Various scenarios using CAV had been tested in [20],                   traffic light controllers explicitly coordinate traffic around
+including road merging and unsignalized intersections. The                   intersections, and each CAV mainly affects its surrounding
+DRL-based speed control of CAV can optimize the vehicle                      traffic. The proposed model in this paper attempts to overcome
+trajectory of the whole trip and reduce the risk of collision all            these difficulties and utilize the advantage of DRL methods to
+the time. Compared to traditional optimization methods with                  control traffic light signals and CAV cooperatively.
+deterministic solutions, DRL methods, which are used in our
+proposed CoTV, learn from trial-and-error in the interaction                 C. Efficiency and Safety for Mixed-Autonomy Traffic
+with the dynamic environment, which is more capable of                          The development of CAV is thriving in both academia and
+performing adaptive traffic control under fast-changing urban                industry, which is expected to improve traffic. However, the
+road scenarios.                                                              deployment must experience a gradual mixed transition from
+                                                                             introductory, established, to prevalent [23] with the growth
+B. Joint Control for Traffic Light Signals and Vehicle Speed                 of CAV penetration rate. Existing work presents that CAV
+   Traditional optimization-based methods have been                          mixing in traffic still brings uncertainty. Mixed-autonomy
+attempted to jointly control traffic light signals and                       experiments on motorways were conducted in [24], simplified
+vehicle speed. Yu et al. [3] developed mixed-integer linear                  from intersections with conflicting traffic movements. Similar
+programming for optimizing vehicle trajectories and traffic                  work was tested in single-lane facilities, where CAV can
+signals simultaneously at isolated intersections. The phase                  enhance traffic safety by keeping a larger gap from the
+sequence and duration of traffic light signals are coordinated               surrounding vehicles [25]. However, a low penetration rate
+with vehicle arriving time to the intersections. A two-level                 (less than 10%) causes more conflicts in urban scenarios [26].
+model for traffic light controllers and CAV was proposed                     Reference [27] conducted experiments in a ring scenario,
+using the enumeration method and the pseudo-spectral                         showing that the CAV penetration rate greater than 20% allows
+method [4]. The first level is applied to coordinate CAV                     all vehicles to reach higher speeds and stabilize the flow.
+and traffic light controllers to minimize travel time, and the               The penetration rate in 20% to 40% is possible to result
+second level is used to regulate CAV trajectory to reduce                    in the near-maximum improvements [26]. Overall, a high
+fuel consumption. The same system targets were adopted                       penetration rate of CAV can bring traffic efficiency and safety
+in the cooperative optimization model [21]. The model                        improvement on mixed-autonomy traffic in various scenarios.
+uses a mixed-integer non-linear program, which has a high                       This work advances the state-of-the-art in assessing DRL-
+computational complexity.                                                    based mix-autonomy control under dynamic urban road sce-
+   To the best of our knowledge, DRL methods for the joint                   narios with multiple intersections. Moreover, our system
+control of traffic light signals and CAV have not been well-                 CoTV chooses only a small fraction of CAVs that cooperate
+studied. The joint control using DRL suffers many chal-                      with traffic light controllers, which have great potential to
+lenges, commonly in multi-agent systems [22]: (1) Traffic light              guide the rest of the vehicles. This makes the deployment of
+controller or CAV agents proactively interact with the same                  CoTV practical and easy-to-scale.
+10504                                              IEEE TRANSACTIONS ON INTELLIGENT TRANSPORTATION SYSTEMS, VOL. 24, NO. 10, OCTOBER 2023
+
+
+
+                                                                               common action definitions in the literature, such as phase
+                                                                               selection [11], the phase switch [28] we choose is more
+                                                                               manageable for the DRL model training.
+                                                                           •   State: The state of traffic light controller involves three
+                                                                               parts: the current signal phase, traffic on the roads that this
+                                                                               traffic light controller coordinates, and the status of the
+                                                                               closest vehicle to the intersection on each incoming road.
+                                                                               As shown in Fig.2, of all three parts of the traffic light
+Fig. 3. V2X communication schemes in CoTV showing how traffic light
+controllers and CAVs use V2I and V2V. This implements state exchange and       controller’s state, the information of the last two parts is
+cooperative control. CAV agents of CoTV are highlighted in blue.               acquired by using the V2I communications infrastructure
+                                                                               illustrated in Fig.3. The road traffic is presented by the
+                                                                               number of vehicles on each road coordinated by the traffic
+                     III. S YSTEM OVERVIEW                                     light controller. These roads are divided into incoming
+A. System Design Goals                                                         roads and outgoing roads. The last part of the state
+  The proposed model CoTV aims to achieve the following                        includes speed, acceleration, distance to the intersection,
+goals, which are also shown in Fig.1:                                          and the road name where it is located for the closest
+                                                                               vehicle to the intersection on each incoming road.
+  • Reduced travel time: Travel time is the metric that end
+                                                                           •   Reward: The reward is the penalty of intersection pres-
+     road users care about the most. Our system should reduce
+                                                                               sure inspired by [7] and [6]. Intersection pressure is
+     the travel time of a vehicle without changing its given
+                                                                               defined as the difference between the sum of the number
+     route. This goal is traditionally achieved by traffic light
+                                                                               of vehicles on the incoming roads Nin and the sum of the
+     signal control that can increase intersection throughput.
+                                                                               number of vehicles on the outgoing roads Nout . Then the
+  • Lower fuel consumption and CO2 emissions: Sustain-
+                                                                               intersection pressure is normalized by the maximum road
+     able traffic goals encourage eco-friendly driving behav-
+                                                                               capacity c to facilitate DRL training. The maximum road
+     iors. This goal is traditionally achieved by the speed
+                                                                               capacity c indicates the maximum number of vehicles on
+     control of CAV that can stabilize traffic flow. Smart traffic
+                                                                               a single road in the given road network. It is calculated by
+     light control can also partly contribute to achieving this
+                                                                               dividing the length of the longest road by the minimum
+     goal by reducing the number of stop-and-gos.
+                                                                               space required for a vehicle (i.e., the length of a single
+  • Longer time-to-collision: Safety is a crucial consider-
+                                                                               vehicle plus the minimum distance between two adjacent
+     ation in sustainable traffic system design. Reducing the
+                                                                               vehicles). The reward of a certain traffic light controller
+     risk of collision can be achieved by maintaining a longer
+                                                                               rm , Eq.(1) becomes
+     time-to-collision [16], with sufficient time to moderately
+     decelerate. CAV can proactively keep a safe distance from                                            Nin − Nout
+                                                                                                   rm = −                            (1)
+     the surrounding traffic. Thus, ITS using CAV has the                                                      c
+     potential to achieve higher traffic safety.                             We also illustrate the above reward in Fig.4. The reward
+  • Easy to deploy: Our system CoTV requires a V2X
+                                                                             function is formulated to reduce travel time, one of the
+     communication infrastructure to support information                     system goals, by increasing intersection throughput. Min-
+     exchange over the cooperative control. Meanwhile, scal-                 imizing intersection pressure encourages vehicles to pass
+     ability issues should be addressed with the increasing                  through the intersection quickly while considering the
+     number of agents (especially CAV agents). Efficient com-                remaining capacity in the outgoing roads, thus improv-
+     munication schemes among traffic light controllers and                  ing green light efficiency and throughput [6]. We also
+     reduced CAV agents are the key to achieving this goal.                  simplify the calculation of intersection pressure without
+                                                                             considering traffic movements (correspondence between
+B. System Components                                                         incoming and outgoing roads) compared with [6] and [7].
+   Our proposed system assumes that all vehicles are con-                    Therefore, CoTV can be easily applied in various urban
+nected, including CAV and Human-Driven Vehicles (HDV)                        scenarios with multi-directional roads. Besides, we avoid
+(details can be found in Table II). The V2X communication                    using other common reward definitions in the current lit-
+is also assumed perfect without no packet loss and no latency.               erature, such as queue length and waiting time [10], [28],
+The main components of CoTV: traffic light controllers and                   which is precarious in different traffic flow conditions
+CAV, as shown in Fig.2. The design of action, state, and                     even without the influence of traffic lights.
+reward for them are described as follows, while the V2X                    2) CAV Agents:
+communication schemes involved are shown in Fig.3:                         • Action: The action is set to be consistent with the litera-
+   1) Traffic Light Controller Agents:                                       ture [29], which is a continuous action space to represent
+   • Action: We limit the action of traffic light controller                 the CAV acceleration in the range of [−3m/s 2 , 3m/s 2 ].
+      to a binary set, where “1” represents switching to the               • State: The state explicitly includes speed and acceleration
+      next phase for the next time interval while “0” means to               for itself and the vehicle preceding the CAV immediately,
+      keep the current phase unchanged. As opposed to other                  the distances to the preceding vehicle and the approaching
+GUO et al.: CoTV: COOPERATIVE CONTROL FOR TRAFFIC LIGHT SIGNALS AND CAVs USING DRL                                                                     10505
+
+
+
+
+                                                                                     Fig. 5. Illustration of the CAV reward rn , assuming the maximum speed
+                                                                                     limit v ∗ = 15m/s, and the vehicle’s maximum acceleration a ∗ = 9m/s 2 .
+                                                                                     CAV agents of CoTV are highlighted in blue.
+
+
+
+                                                                                     value of reward r . We predefine the termination condition as
+Fig. 4. The illustration of the reward of a traffic light controller rm , assuming   the number of training iterations I . In each iteration, there
+the maximum road capacity c = 40.                                                    are E episodes running in parallel, and each episode lasts H
+                                                                                     timesteps. DRL trajectory data τ is collected per simulation
+                                                                                     timestep in each episode to extend the training batch B, and
+       intersection, and the current signal status of the approach-                  then sampled K times to update the traffic light and CAV
+       ing traffic light controller. The CAV agent can receive                       policy parameter θT L and θC AV through gradient descent.
+       state information from the vehicles on the same road and                      Specifically, the traffic light controllers of CoTV select the
+       the approaching traffic light controller using V2V and                        closest CAV to the intersection on each incoming road as
+       V2I communication, as shown in Fig.3.                                         the CAV agent, as in Line 10 of Algorithm 1. These CAV
+   •   Reward: The reward is penalized by the deviation of                           agents have the potential to increase intersection throughput by
+       average speed v from the maximum speed limit v ∗ ,                            forming a platoon with the rest vehicles on the same road [13].
+       plus the Euclidean norm of acceleration a after the                           The communication scheme of CoTV occur when the agent
+       normalization using the vehicle’s maximum acceleration                        starts receiving state, in Line 13 of Algorithm 1.
+       a ∗ , as shown in Fig.5. Speeds and accelerations in the                         We choose PPO algorithm [12] for the following reasons.
+       reward are that of all vehicles K located on the same                         The PPO algorithm has the advantage of being easy to imple-
+       road as the CAV agent. The reward of certain CAV agent                        ment and achieving monotonic reward improvement. DQN is
+       rn , Eq.(2) becomes                                                           a widely used algorithm to train traffic light controllers [7],
+           rn = r1 + r2 ,                                                            [28], as it is efficient in the discrete actions (e.g., a binary set
+                                                                                     of signal phase adjustment). However, DQN does not perform
+                  j∈K (v − v j )
+                         ∗
+                  P
+           r1 = −                 , v j ≤ v∗,                                        well on continuous actions (e.g., vehicle acceleration of any
+                   v ∗ × |K |                                                        real number within a certain range) [30]. In contrast, PPO can
+                 sP
+                            aj 2
+                     j∈K ( a ∗ )
+                                        (
+                                          0, a j < 0                                 perform well for scenarios with discrete actions or continuous
+           r2 = −                , aj =                                       (2)    actions. On the other hand, compared with traffic light signals
+                      |K | 2              aj, aj ≥ 0
+                                                                                     that have a pre-defined phase sequence, the initial driving
+       The first term of the reward function r1 encourages a                         behavior of DRL-controlled CAV has lots of unreasonable
+       higher average vehicle velocity but keeps it within the                       stop-and-go and standstill. The constrained policy update of
+       maximum speed limit. In this speed range, higher speed                        PPO aims to improve reward monotonically, which is more
+       increases fuel economy, and potential collisions due to                       stable to train CAV and better than Asynchronous Advantage
+       excessive speed can be avoided. The second term of                            Actor-Critic used in [11]. Although TRPO can also constraint
+       the reward function r2 stabilizes acceleration to reduce                      the policy update, PPO is easy to implement and simpler
+       fuel consumption, while also inducing a large time gap                        to sample data, which helps the cooperation of traffic light
+       between adjacent vehicles [25] for enabling high-speed                        controllers and CAV.
+       collision-free driving. Our reward function of CAV agents                        When interacting with the environment, CoTV applies
+       encourages better speed control, thus facilitating cooper-                    parameter sharing [9] to all agents of the same type in the
+       ative control of CoTV to achieve the reduction of fuel                        multi-agent DRL system, which can converge the training
+       consumption and CO2 emissions and the improvement of                          process faster and benefit from shared experience, especially
+       traffic safety.                                                               in large-scale applications [31].
+
+C. DRL Training Process                                                              D. Considerations for “Easy-to-Deploy”
+   Algorithm 1 presents the training process of CoTV, and                               Firstly, CoTV is designed to be deployed in the existing
+the outcome is the policy functions for traffic light agents M                       adaptive traffic light systems (e.g., SCATS, SCOOTS, etc.),
+and CAV agents N , πT L and πC AV . The trained policy π                             which are based on major junctions of urban scenarios. This
+is expected to guide agents to select one appropriate action                         deployment strategy covers broader arterial roads that carry
+a given a certain state s for maximizing the accumulated                             the majority of traffic by not installing controllers for all
+10506                                            IEEE TRANSACTIONS ON INTELLIGENT TRANSPORTATION SYSTEMS, VOL. 24, NO. 10, OCTOBER 2023
+
+
+Algorithm 1 Training Process of CoTV using PPO                                                               TABLE I
+Require:                                                                           T RAFFIC S ETTINGS IN THE T HREE T EST S CENARIOS
+ 1: Obtain the set of traffic light agents to control, M
+ 2: Set the number of episodes in parallel to E, and the time
+    horizon for each episode to H
+ 3: Initialize the policy parameter for one type of agent, θT L
+    for traffic light controllers and θC AV for CAV, through
+    parameter sharing
+ 4: Initialize sample batch B = ∅
+ 5: Set the number of epochs for mini-batch updates in one
+    iteration as K
+Ensure:                                                                 communications infrastructure [14] using IEEE 802.11p which
+ 6: for iteration = 1,2,. . . ,I do
+                                                                        is between 3 and 20 Mbps. Additionally, all the information
+ 7:    for episode = 1,2,. . . ,E do in parallel                        exchanged using the vehicular network occurs within the range
+ 8:       for timestep h = 0,1,. . . ,H do                              of a single intersection (i.e., the single-hop range that is about
+ 9:          for each traffic light agent m in M do                     300 meters), which can improve the robustness of CoTV
+10:            Add the closest CAV n to the intersection on             instead of heavily relying on a large scale (i.e., using multi-hop
+          each incoming road to the CAV agent set N                     transmission) of network conditions [11].
+11:          end for
+12:          for each agent i in M + N do                                                IV. E VALUATION M ETHODOLOGY
+13:            Run policy πT L or πC AV in the environment              A. Simulation Scenarios
+14:            Collect trajectories τ = (sh−1i , ah i , sh i , rh i )
+                                                                           The simulation platform used in this work is Simulation
+15:            Extend B with τ
+                                                                        of Urban MObility (SUMO),2 which is one of the most
+16:          end for
+                                                                        widely used open-source microscopic traffic simulators. Our
+17:       end for
+                                                                        model design and implementation are based on FLOW,3 which
+18:       Compute advantage estimates Â1 , . . . Â H
+                                                                        provides DRL-related API to work with SUMO dynamically.
+19:    end for
+                                                                           We clarify some concepts relating to the time horizons.
+20:    Update θT L and θC AV in the policy πT L , πC AV using
+                                                                        We set 1 simulation timestep equal to 1 simulation second.
+          advantage estimates Â, with K epochs to sample
+                                                                        One episode refers to a full run of a single simulation scenario,
+          mini- batches from B, and then reset B = ∅
+                                                                        which is set to 720 simulation timesteps. At the end of each
+21: end for
+                                                                        iteration, CoTV starts to update the parameters of the PPO
+                                                                        algorithm used, after 18 episodes run in parallel. All numerical
+                                                                        experiment results shown in the next section are averaged from
+intersections. Lane-changing operations are not considered              these 18 episodes. In total, we terminate the training process
+in the action space of CoTV agent but permitted in the                  of CoTV after 150 iterations.
+evaluation of CoTV shown in Section V. Secondly, compared                  For testing scenarios, firstly, we demonstrate the effective-
+with controlling all possible CAVs with DRL, the traffic                ness of CoTV under a simple 1 × 1 grid map with a single
+light controller of CoTV selects only the closest CAV to                intersection. Then, we show CoTV can be scalable to more
+the intersection on each incoming road to cooperate, which              consecutive intersections under a 1 × 6 grid map. Lastly,
+can significantly reduce training time and resources used in            we validate the effectiveness of CoTV using a subset of
+the process thus alleviating scalability issues. Meanwhile,             the realistic urban scenario of Dublin city, Ireland. Table I
+the cooperation schemes among agents (i.e., the traffic light           summarizes the settings of traffic in each scenario.
+controller and the approaching CAV agents) only rely on                    1) 1 × 1 Grid Map: In our 1 × 1 grid map, each edge has
+the information exchange of states, not actions. This means             two roads in opposite directions. To make this map closer to
+the action for a certain agent is selected independently from           the real urban scenario, we set the road length as 300 meters
+other agents’ actions. Therefore, CoTV avoids the expo-                 and the maximum speed limit as 15 m/s (=54km/h). As shown
+nentially increased complexity of joint actions for MARL                in Fig.6, we generate different go-straight traffic flows in four
+using action-dependent design [22]. Besides, the amount of              directions: N→S (from north to south), S→N, W→E (from
+information exchanged in CoTV is small enough compared                  west to east), and E→W. This traffic generation method is
+with high-dimensional transmission data (i.e., image repre-             inspired from [11]. The origin and destination of each vehicle
+sentations to describe traffic features) [28], [32]. Specifically,      are at the end of the road at the perimeter of the network.
+as shown in Fig.3, the information of CAV involves speed,               The vehicle generation duration for each flow is approximately
+acceleration, and location. Their size is estimated to be approx-       300 seconds. The traffic flows N→S and W→E are relatively
+imately 40 Bytes if encoded using floating point numbers.               heavier than the other two. Specifically, the traffic flow rates
+While traffic light controllers send their current signal phase,        in the number of vehicles per hour per road are: 288 (N→S),
+which is about 8 Bytes if using integer numbers for encoding.
+This information plus headers will still be less than 100 Kbps.           2 https://www.eclipse.org/sumo/
+This transmission demand is met by the V2I and V2V                        3 https://flow-project.github.io
+GUO et al.: CoTV: COOPERATIVE CONTROL FOR TRAFFIC LIGHT SIGNALS AND CAVs USING DRL                                                                          10507
+
+
+
+
+                                                                                   Fig. 8. The selected six signalized intersections area in the city of Dublin (a
+                                                                                   regional road, R111, in South Dublin). The highlighted roads are our selected
+                                                                                   testing scenario (six intersections are highlighted using red circles).
+
+
+
+                                                                                   open data in [26] to simulate the real-world traffic in Dublin
+                                                                                   city. We extracted dynamic traffic generated from 10 AM
+Fig. 6. The settings of traffic generation for 1×1 grid scenario. For example,     for 400 seconds, consisting of 275 vehicles allowed to drive
+W→E (#20, 1st sec) means there are 20 vehicles sequentially generated from         straight, turn left or right at intersections. Each vehicle has a
+the first simulation second.
+                                                                                   dedicated trip.
+
+                                                                                   B. Evaluation Metrics
+                                                                                     We evaluate the sustainable traffic improvements of each
+                                                                                   scenario using the following metrics:
+                                                                                     • Travel time (seconds): Travel time of each vehicle is
+                                                                                       the time cost in the road network until finishing the
+                                                                                       designated trip. The average travel time is calculated on
+Fig. 7. The settings of traffic generation for 1 × 6 grid scenario. The same           vehicles completing their trips in a scenario, which is the
+settings (the number of vehicles generated, the simulation time to start traffic
+generation) apply for the traffic flow in the same direction.
+                                                                                       common measure to evaluate traffic efficiency [10].
+                                                                                     • Delay (seconds): Delay is the difference between the
+                                                                                       actual travel time and the ideal travel time (i.e., time spent
+                                                                                       when driving at the maximum permitted speed) for each
+240 (W→E), 192 (E→W), and 120 (S→N), respectively.
+                                                                                       trip. This value indicates the space in which the traffic
+The two traffic flows, S→N and W→E, are generated at the
+                                                                                       efficiency can be further optimized to its upper-bound.
+beginning of each episode. Then, the N→S flow vehicles start
+                                                                                       This metric could be more noticeable than travel time to
+to enter the network sequentially on the 45th second. After one
+                                                                                       reflect the improvement of traffic efficiency [24].
+minute, the traffic flow of E→W appears. The speed of each
+                                                                                     • Fuel consumption (l/100km): Fuel consumption is the
+vehicle when entering the network is random. Thus, the total
+                                                                                       average amount of fuel consumed in liters every 100 kilo-
+number of vehicles is 70 in the scenario.
+                                                                                       meters traveled. Low fuel consumption can be generally
+   2) 1 × 6 Grid Map: The 1 × 6 grid scenario is shown in                              achieved by high vehicle speed and gentle change of
+Fig.7, which contains six intersections extending the 1×1 grid                         acceleration [33]. In our experiments, fuel consumption,
+map with 5 more consecutive intersections. The road setting                            as well as the CO2 emission described later, is calcu-
+and traffic flow configurations are similar to the settings of the                     lated using HBEFA3/PC_G_EU4 model (i.e., a gasoline-
+1 × 1 grid scenario. The increased vertical (N→S and S→N)                              powered Euro norm 4-passenger car modeled using the
+roads are allocated the corresponding traffic flow. A total of
+                                                                                       HBEFA3 [34]), which is the default vehicle emission
+240 vehicles are generated in this scenario.
+                                                                                       model in SUMO.4 This model mainly considers the
+   3) Dublin Map: Fig.8 illustrates the selected six signal-                           instantaneous speed and acceleration of a vehicle.
+ized intersections area in the city of Dublin. These inter-                          • CO2 emissions (g/km): CO2 emissions are measured by
+sections are the main ones connected by arterial roads,                                the average amount of carbon dioxide emitted in grams
+maximizing traffic improvement while considering “easy-to-                             per kilometer traveled by all vehicles. As the primary
+deploy” with minimized infrastructure upgrades as mentioned                            component of greenhouse gas emissions, CO2 emissions
+in Section III-D. A variety of roads are introduced, including                         are required to be reduced to achieve sustainable traffic.
+exclusive go-straight, exclusive turn, and multi-directional                         • Time-To-Collision (TTC): TTC is a widely-used safety
+roads. Meanwhile, intersections come in different shapes and                           indicator [16], estimating the time required for a car to hit
+sizes, including one three-leg with four signal phases (the                            its preceding one. We use the default threshold of TTC in
+rightmost one in Fig.8); the four-leg intersection is the major-                       SUMO, 3 seconds,5 which means a possible collision is
+ity, three have four phases, and the other has six phases; the
+most complex intersection is 5-leg with 6 phases (the third                          4 https://sumo.dlr.de/docs/Models/Emissions.html
+one from the left of Fig.8). The scenario is extracted from the                      5 https://sumo.dlr.de/docs/Simulation/Output/SSM_Device.html
+10508                                             IEEE TRANSACTIONS ON INTELLIGENT TRANSPORTATION SYSTEMS, VOL. 24, NO. 10, OCTOBER 2023
+
+
+
+                               TABLE II                                       vehicles are HDV and connected, as shown in Table II,
+          S IMULATION S ETTINGS OF D IFFERENT V EHICLE T YPES                 which are periodically broadcast their up-to-date status
+                                                                              (e.g., location, speed, acceleration), any agents within the
+                                                                              communication range can aggregate them as the real-time
+                                                                              traffic information.
+                                                                          •   GLOSA: This is a non-DRL method for jointly control-
+                                                                              ling traffic light signals and CAVs. The GLOSA system6
+                                                                              can adjust CAV speed considering the current traffic light
+                                                                              phase and the current status of CAV. In our experiment,
+                                                                              we integrate it with adaptive traffic light controllers7 to
+                                                                              achieve joint control. Thus, phase switching is actuated
+                                                                              after detecting a sufficient time gap between successive
+                                                                              vehicles, resulting in dynamic phase durations. All vehi-
+        recognised when the time gap between the two adjacent
+                                                                              cles in this scenario are CAVs.
+        cars is less than 3 seconds. The value of TTC is literally
+                                                                          •   I-CoTV: I-CoTV combines independent policy training
+        the total number of such possible rear-end collisions for
+                                                                              on the two types of agents as a common and straight-
+        a given time horizon.
+                                                                              forward way to develop MARL. There is no cooperation
+                                                                              design between agents in either state or action, distinct
+C. Compared Methods                                                           from CoTV (action-independent MARL with cooperation
+  To evaluate the effectiveness of our system CoTV, the                       schemes in the state exchange). Hence, the state of traffic
+compared methods are described as follows:                                    light controllers involves two parts: its current signal
+  • Baseline: The Baseline traffic light signals have a static                phase and traffic on the roads it coordinates. It does not
+    timing plan that does not change with the varying traffic,                include any instantaneous vehicle information compared
+    thus does not require V2X communications to collect                       to CoTV. Correspondingly, the state of CAV agent only
+    vehicle information. All vehicles are HDV that are sim-                   consists of the speed, acceleration, and location of itself
+    ulated by IDM car-following model [35] as shown in                        and its preceding vehicle, without the current signal of
+    Table II, which is also used for simulating HDV in [29].                  the approaching traffic light from agent communication.
+    The Baseline scenario simulates most existing urban                       Introducing I-CoTV aims to demonstrate that the efficient
+    scenarios, which do not have any traffic light controllers                cooperation schemes of CoTV facilitate training conver-
+    and CAVs controlled by DRL. A cycle of the static traffic                 gence.
+    light signal plan contains four phases in order: Green-NS             •   M-CoTV: M-CoTV is the action-dependent MARL ver-
+    (green light for the flow N→S and S→N), Yellow-NS,                        sion of CoTV that trains the policies of traffic light con-
+    Green-WE, and Yellow-WE. The duration of the green                        trollers and CAVs considering both the action and state of
+    light is 40 seconds (default value in SUMO). The yellow                   another agent type within the range of one intersection.
+    light duration typically lasts from 3 to 6 seconds [10],                  Introducing M-CoTV aims to demonstrate that CoTV
+    so we set 3 seconds as the yellow light duration, which                   takes advantage of the simplicity of action-independent
+    is also the default setting in SUMO. Thus, the length of a                MARL on policy training while efficiently achieving
+    cycle is 86 seconds (40+3+40+3). The traffic light signal                 traffic improvements.
+    plans of the Dublin scenario dataset vary by different                •   CoTV*: CoTV* has all features of CoTV, except that the
+    intersections with green light phase duration ranging                     traffic light controller of CoTV* interacts with all CAVs
+    from 37 to 42 seconds, and yellow light phase lasts                       instead of only the closest one to the intersection on each
+    3 seconds. Some intersections have a short green light                    incoming road. Introducing CoTV* aims to demonstrate
+    for turn-right with 6 seconds.                                            the improvement of CoTV in alleviating scalability issues.
+  • FlowCAV: FlowCAV [29] is a state-of-the-art DRL-based
+    model to control the speed of a CAV to improve fuel                                     V. E VALUATION R ESULTS
+    efficiency and reduce emissions. Each CAV observes                 A. Traffic Efficiency & Safety
+    its preceding vehicle and then regulates its speed. The              1) Comparison With State-of-the-Art Methods: Table III
+    reward of a single CAV is evaluated globally by the                shows the traffic improvements of CoTV under 100% CAV
+    average speed and acceleration of all vehicles in the given        penetration rate, the same for FlowCAV and GLOSA (while
+    network. In this scenario, all traffic light signals are static.   0% CAV penetration rate for PressLight and Baseline scenario
+    There is only one CAV agent per road, which leads the              as no need for vehicle speed control).
+    following vehicles on the same road.
+                                                                         • Travel time & delay: As shown in Table III, CoTV
+  • PressLight: PressLight [7] is a state-of-the-art DRL-
+                                                                            achieves the shortest travel time with up to 30% reduction
+    based model to control traffic light signals to improve
+                                                                            compared to Baseline. PressLight and GLOSA achieve
+    intersection throughput. Its state includes the number
+                                                                            over 24% and 23% reduction, respectively. However,
+    of vehicles on the incoming roads and outgoing roads.
+    The reward design utilizes the “pressure” to improve                 6 https://sumo.dlr.de/docs/Simulation/GLOSA.html
+    intersection throughput, which is inspired by [6]. All               7 https://sumo.dlr.de/docs/Simulation/Traffic_Lights.html#type_actuated
+GUO et al.: CoTV: COOPERATIVE CONTROL FOR TRAFFIC LIGHT SIGNALS AND CAVs USING DRL                                                          10509
+
+
+
+                            TABLE III
+C OMPARISON OF C OTV AGAINST BASELINE AND S TATE - OF - THE -A RT
+  M ETHODS . P ERCENTAGE C HANGES S HOWN A RE C OMPARED TO BASE -
+      LINE . T HE B EST ACHIEVED M EASUREMENTS A RE IN B OLD
+
+
+
+
+                                                                     Fig. 9. Travel time distributions for four compared methods under three test
+                                                                     scenarios. CoTV can reduce the travel time of all vehicles as all travel time
+                                                                     values are densely distributed around the lowest values compared with other
+                                                                     methods.
+
+
+
+
+                                                                     Fig. 10. The average travel time of CoTV under different penetration rates
+                                                                     under both grid and Dublin scenarios. Travel time tends to decrease as the
+                                                                     CAV penetration rate increases. Note that the travel time of CoTV shown in
+                                                                     Table III is when penetration rate is 100%.
+
+
+
+      FlowCAV does not reduce travel time due to its static              travel time of PressLight results in less fuel consump-
+      traffic light plan and the fact that CAV agents do not             tion. GLOSA obtains the second-best results due to the
+      consider current traffic light signals. The results of Flow-       jointly optimised traffic light timings and vehicle speed.
+      CAV in grid road maps are much worse than Baseline.                However, FlowCAV does not show any improvement on
+      The further improvement of CoTV demonstrates the                   the two environmental indicators due to the complexity
+      advantages of cooperative traffic control compared with            of urban scenarios containing intersections.
+      controlling traffic light signals only, meanwhile indicating     • Traffic safety: CoTV reduces TTC by over 96%,
+      that DRL-based approaches provide better adaptive traf-            as shown in Table III. PressLight and GLOSA improve
+      fic control than traditional approaches. Moreover, Fig.9           traffic safety as well. However, there is a great difference
+      illustrates travel time of all vehicles can be reduced             in TTC between PressLight and CoTV under the 1×6 grid
+      significantly and more densely distributed around a lower          scenario, and the result of CoTV under Dublin scenario
+      value under the three scenarios using CoTV, compared               is much better than the other two methods. Conversely,
+      with other methods. The results in delay from Table III            FlowCAV hurts traffic safety under the grid maps but
+      shows that CoTV reduces the travel time very close to its          not in Dublin scenario. The more realistic urban scenario
+      minimum possible value. Compared with other methods,               brings explicit complexity to enhance safety. This also
+      CoTV can achieve up to about 74% reduction in delay.               highlights the advantages of CoTV using DRL-based
+  •   Environmental indicators: CoTV brings the best results             methods for the cooperative control.
+      of fuel consumption and CO2 emissions, both achieving            2) Robustness to Varying CAV Penetration Rates: Fig.10
+      over 27% reduction shown in Table III. The reduced             shows that the travel time of CoTV tends to decrease as the
+10510                                        IEEE TRANSACTIONS ON INTELLIGENT TRANSPORTATION SYSTEMS, VOL. 24, NO. 10, OCTOBER 2023
+
+
+
+                           TABLE IV                                                                 TABLE V
+C OMPARISON B ETWEEN I-C OTV ( INDEPENDENT, N O AGENT COOPER -     C OMPARISON B ETWEEN C OTV AND C OTV* (C ONTROL A LL P OSSIBLE
+  ATION ), M-C OTV (ACTION -D EPENDENT, AGENT C OOPERATION IN                  CAV S ) U NDER F ULL -AUTONOMY T RAFFIC
+   ACTION AND STATE ), AND C OTV, U NDER F ULL -AUTONOMY T RAF -
+                   FIC U NDER D UBLIN S CENARIO
+
+
+
+
+CAV penetration rate increases under 1 × 1 and 1 × 6 grid
+maps and Dublin scenarios. Specifically, CoTV with 0% CAV
+penetration rate implicates no vehicle speed control, which
+can still be way better than the Baseline and PressLight
+shown in Table III. Therefore, CoTV with CAV speed control
+can get better results, which demonstrates the effectiveness
+of cooperative traffic control between two types of agents.
+Similar results are shown in other traffic metrics (e.g., delay,
+fuel consumption, etc). This demonstrates the practicability of    Fig. 11. Evolution of the average episode reward for traffic light controllers
+                                                                   (TL) and CAV agent of CoTV under Dublin scenario. The shade represents the
+CoTV when deployed in a realistic mixed-autonomy scenario.         standard deviation value. After DRL training on CoTV, the rewards for both
+   3) Comparison With Other MARL Methods: To further               types of agents can converge to higher values and smaller standard deviations
+demonstrate the effectiveness of our CoTV system design            than in the initial stage.
+on cooperative control, we compare CoTV with two other
+common MARL methods, I-CoTV (independent, without any
+                                                                   CoTV, it is worth reminding that CoTV achieves this by
+cooperation schemes) and M-CoTV (action-dependent, with
+                                                                   only cooperating with the closest CAV on each incoming
+cooperation schemes in action and state). Results under Dublin
+                                                                   road for the traffic light controller. The closest CAV has the
+scenario with full-autonomy traffic are shown in Table.IV.
+                                                                   great potential to increase intersection throughput, which is
+CoTV achieves the best results, while I-CoTV suffers from
+                                                                   similar to controlling the leading vehicle only for improving
+convergence issues, resulting in the worst traffic perfor-
+                                                                   the traffic efficiency of a platoon [13]. The CAV as the leading
+mance. M-CoTV fails to overcome high complexity from
+                                                                   vehicle is well controlled by CoTV, all its following vehicles
+consideration of other agents’ actions, which affects traffic
+                                                                   are subsequently self-adjusted. Moreover, Fig.11 indicates that
+improvements. In particular, the performance changes in fuel
+                                                                   two agent types of CoTV, traffic light controllers and CAVs,
+consumption and travel time are inconsistent in M-CoTV
+                                                                   can be converged at a higher reward with a small standard
+compared to I-CoTV. The training time of M-CoTV is also
+                                                                   deviation than the start after about 60 training iterations.
+increased by about 50%. In addition, referring to Table.III, M-
+                                                                   Thus, CoTV can alleviate scalability issues, while also not
+CoTV and I-CoTV perform better than Baseline and FlowCAV
+                                                                   compromise traffic improvement. The last goal of system
+but do not surpass PressLight and GLOSA.
+                                                                   design, easier to deploy, is achieved.
+   In summary, CoTV achieves the first three system goals,
+including reduced travel time, lower fuel consumption and
+CO2 emissions, and longer time-to-collision. The cooperation       C. Discussion: When CoTV Meets More Complicated Urban
+schemes between CAV and traffic light controllers, which           Scenarios
+is the first contribution of this paper, can overcome the             To further explore the deployment options of CoTV, we con-
+difficulties of DRL-based joint control in complex urban traffic   duct experiments under a relatively large and dense urban
+scenarios.                                                         scenario in Dublin city centre, which traditionally requires
+                                                                   sophisticated coordination between adjacent traffic light con-
+                                                                   trollers. The selected area covers nearly 1 km 2 with 31 signal-
+B. Improved Scalability by Reducing the CAVs Agents                ized intersections, as shown in Fig.12. These intersections with
+   The second contribution of CoTV is the improvement of           different road shapes and traffic light signal cycles/phases are
+the multi-agent system scalability by reducing the number of       all controlled by CoTV. Table.VI shows the traffic performance
+CAV agents controlled. Compared with CoTV* that trains all         under this dense Dublin scenario at 100% CAV penetration
+possible CAVs, results from Table V indicate that CoTV can         rate. Although CoTV can get converged and obtain the best
+reduce the training time by up to 44%, while still having          results in all evaluation metrics, which shows that CoTV can
+comparable (sometimes slightly better) improvement in both         be deployed in both major and minor junctions, we still need
+traffic efficiency and safety under Dublin scenario. Although      further studies to find the optimal selection of key intersections
+CoTV* obtains better results under the two grid maps than          to control to avoid costly deployment on all urban junctions.
+GUO et al.: CoTV: COOPERATIVE CONTROL FOR TRAFFIC LIGHT SIGNALS AND CAVs USING DRL                                                                         10511
+
+
+
+                                                                                                              R EFERENCES
+                                                                                [1] U. Desa et al., “Transforming our world: The 2030 agenda for sus-
+                                                                                    tainable development,” United Nations, New York, NY, USA, Tech.
+                                                                                    Rep. A/RES/70/1, 2016.
+                                                                                [2] A. Shetty, M. Yu, A. Kurzhanskiy, O. Grembek, H. Tavafoghi, and
+                                                                                    P. Varaiya, “Safety challenges for autonomous vehicles in the absence
+                                                                                    of connectivity,” Transp. Res. C, Emerg. Technol., vol. 128, Jul. 2021,
+                                                                                    Art. no. 103133.
+                                                                                [3] C. Yu, Y. Feng, H. X. Liu, W. Ma, and X. Yang, “Integrated optimization
+                                                                                    of traffic signals and vehicle trajectories at isolated urban intersections,”
+                                                                                    Transp. Res. B, Methodol., vol. 112, pp. 89–112, Jun. 2018.
+                                                                                [4] B. Xu et al., “Cooperative method of traffic signal optimization and
+                                                                                    speed control of connected vehicles at isolated intersections,” IEEE
+                                                                                    Trans. Intell. Transp. Syst., vol. 20, no. 4, pp. 1390–1403, Apr. 2019.
+                                                                                [5] X. Di and R. Shi, “A survey on autonomous vehicle control in the
+                                                                                    era of mixed-autonomy: From physics-based to AI-guided driving pol-
+                                                                                    icy learning,” Transp. Res. C, Emerg. Technol., vol. 125, Apr. 2021,
+                                                                                    Art. no. 103008.
+Fig. 12. The selected dense urban scenario in the city centre of Dublin.
+                                                                                [6] P. Varaiya, “Max pressure control of a network of signalized inter-
+There are 119 intersections in total, including 31 signalized intersections.
+                                                                                    sections,” Transp. Res. C, Emerg. Technol., vol. 36, pp. 177–195,
+321 vehicles are generated from 10 AM in 400 seconds.
+                                                                                    Nov. 2013.
+                                                                                [7] H. Wei et al., “PressLight: Learning max pressure control to coordinate
+                            TABLE VI                                                traffic signals in arterial network,” in Proc. 25th ACM SIGKDD Int.
+                                                                                    Conf. Knowl. Discovery Data Mining, Jul. 2019, pp. 1290–1298.
+T RAFFIC P ERFORMANCE U NDER A D ENSE D UBLIN S CENARIO . P ERCENT-
+                                                                                [8] G. Benedetti, M. P. Fanti, A. M. Mangini, and F. Parisi, “Application
+  AGE C HANGES S HOWN A RE C OMPARED TO BASELINE . T HE B EST
+                                                                                    of deep reinforcement learning for traffic control of road intersection
+               ACHIEVED M EASUREMENTS A RE IN B OLD
+                                                                                    with emergency vehicles,” in Proc. IEEE Int. Conf. Syst., Man, Cybern.
+                                                                                    (SMC), Oct. 2021, pp. 182–187.
+                                                                                [9] C. Wu, A. Kreidieh, K. Parvate, E. Vinitsky, and A. M Bayen, “Flow:
+                                                                                    A modular learning framework for mixed autonomy traffic,” 2017,
+                                                                                    arXiv:1710.05465.
+                                                                               [10] H. Wei, G. Zheng, V. Gayah, and Z. Li, “A survey on traffic signal
+                                                                                    control methods,” 2019, arXiv:1904.08117.
+                                                                               [11] T. Chu, J. Wang, L. Codecà, and Z. Li, “Multi-agent deep reinforcement
+                                                                                    learning for large-scale traffic signal control,” IEEE Trans. Intell. Transp.
+                                                                                    Syst., vol. 21, no. 3, pp. 1086–1095, Mar. 2020.
+                                                                               [12] J. Schulman, F. Wolski, P. Dhariwal, A. Radford, and O. Klimov,
+                                                                                    “Proximal policy optimization algorithms,” 2017, arXiv:1707.06347.
+                                                                               [13] J. Lioris, R. Pedarsani, F. Y. Tascikaraoglu, and P. Varaiya, “Doubling
+                                                                                    throughput in urban roads by platooning,” IFAC-PapersOnLine, vol. 49,
+                                                                                    no. 3, pp. 49–54, 2016.
+                                                                               [14] P. K. Singh, S. K. Nandi, and S. Nandi, “A tutorial survey on vehicular
+                                                                                    communication state of the art, and future research directions,” Veh.
+                                                                                    Commun., vol. 18, Aug. 2019, Art. no. 100164.
+                                                                               [15] J. Guo and S. Wang, “Poster: Can traffic lights and CAV work together
+            VI. C ONCLUSION AND F UTURE W ORK                                       using deep reinforcement learning?” in Proc. IEEE Veh. Netw. Conf.
+                                                                                    (VNC), Nov. 2021, pp. 127–128.
+   This paper proposes a multi-agent DRL system, CoTV,                         [16] D. N. Lee, “A theory of visual control of braking based on informa-
+to control traffic light signals and CAV cooperatively for                          tion about time-to-collision,” Perception, vol. 5, no. 4, pp. 437–459,
+achieving sustainable urban traffic goals. CoTV can sig-                            Dec. 1976.
+                                                                               [17] A. G. Sims and K. W. Dobinson, “The Sydney coordinated adaptive
+nificantly improve traffic efficiency (i.e., travel time, fuel                      traffic (SCAT) system philosophy and benefits,” IEEE Trans. Veh.
+consumption, and CO2 emissions) as well as traffic safety                           Technol., vol. VT-29, no. 2, pp. 130–137, May 1980.
+(i.e., time-to-collision), which outperforms other DRL-based                   [18] R. E. Stern et al., “Dissipation of stop-and-go waves via control
+                                                                                    of autonomous vehicles: Field experiments,” Transp. Res. C, Emerg.
+systems that control either traffic light signal or vehicle                         Technol., vol. 89, pp. 205–221, Apr. 2018.
+speed, and non-DRL joint control method based on GLOSA.                        [19] H. Suzuki and Y. Marumo, “A new approach to green light optimal speed
+Moreover, the traffic light controllers in our CoTV utilize                         advisory (GLOSA) systems for high-density traffic flowe,” in Proc. 21st
+V2I communications infrastructure to only cooperate with the                        Int. Conf. Intell. Transp. Syst. (ITSC), Nov. 2018, pp. 362–367.
+                                                                               [20] E. Vinitsky et al., “Benchmarks for reinforcement learning in mixed-
+closest CAV (i.e., as the leader of a platoon) on each incoming                     autonomy traffic,” in Proc. Conf. Robot Learn., 2018, pp. 399–409.
+road for alleviating the scalability issue of multi-agent DRL                  [21] M. Tajalli and A. Hajbabaie, “Traffic signal timing and trajectory
+systems. This also eases the deployment and achieves the                            optimization in a mixed autonomy traffic stream,” IEEE Trans. Intell.
+                                                                                    Transp. Syst., vol. 23, no. 7, pp. 6525–6538, Jul. 2022.
+training process to converge within a moderate number of                       [22] P. Hernandez-Leal, B. Kartal, and M. E. Taylor, “A survey and critique
+iterations. Experiments in various grid maps and realistic urban                    of multiagent deep reinforcement learning,” Auto. Agents Multi-Agent
+scenarios demonstrate the effectiveness of CoTV. Compared                           Syst., vol. 33, no. 6, pp. 750–797, Nov. 2019.
+to the Baseline, CoTV can save up to 28% in fuel con-                          [23] J. Olstam, F. Johansson, A. Alessandrini, P. Sukennik, J. Lohmiller,
+                                                                                    and M. Friedrich, “An approach for handling uncertainties related to
+sumption and CO2 while reducing travel time by up to 30%.                           behaviour and vehicle mixes in traffic simulation experiments with
+The robustness of CoTV is also validated under different                            automated vehicles,” J. Adv. Transp., vol. 2020, pp. 1–17, Sep. 2020.
+penetration rates of CAV. In the future, we plan to investi-                   [24] I. Postigo, J. Olstam, and C. Rydergren, “Effects on traffic performance
+                                                                                    due to heterogeneity of automated vehicles on motorways: A micro-
+gate further how to efficiently integrate the action-dependent                      scopic simulation study,” in Proc. 7th Int. Conf. Vehicle Technol. Intell.
+MARL for CoTV.                                                                      Transp. Syst., 2021, pp. 142–151.
+10512                                                     IEEE TRANSACTIONS ON INTELLIGENT TRANSPORTATION SYSTEMS, VOL. 24, NO. 10, OCTOBER 2023
+
+
+
+[25] A. Sharma, Z. Zheng, J. Kim, A. Bhaskar, and M. M. Haque, “Assessing                                      Long Cheng (Senior Member, IEEE) received the
+     traffic disturbance, efficiency, and safety of the mixed traffic flow of con-                             B.E. degree from the Harbin Institute of Technol-
+     nected vehicles and traditional vehicles by considering human factors,”                                   ogy, China, in 2007, the M.Sc. degree from the
+     Transp. Res. C, Emerg. Technol., vol. 124, Mar. 2021, Art. no. 102934.                                    University of Duisburg-Essen, Germany, in 2010,
+[26] M. Guériau and I. Dusparic, “Quantifying the impact of connected and                                      and the Ph.D. degree from the National Univer-
+     autonomous vehicles on traffic efficiency and safety in mixed traffic,”                                   sity of Ireland, Maynooth, in 2014. He was an
+     in Proc. IEEE 23rd Int. Conf. Intell. Transp. Syst. (ITSC), Sep. 2020,                                    Assistant Professor with Dublin City University
+     pp. 1–8.                                                                                                  and a Marie Curie Fellow with University College
+[27] H. Wei, X. Liu, L. Mashayekhy, and K. Decker, “Mixed-autonomy traffic                                     Dublin. He has also worked at many organizations,
+     control with proximal policy optimization,” in Proc. IEEE Veh. Netw.                                      like Huawei Technologies Germany, IBM Research
+     Conf. (VNC), Dec. 2019, pp. 1–8.                                                                          Dublin, TU Dresden, and TU Eindhoven. He is cur-
+[28] H. Wei, G. Zheng, H. Yao, and Z. Li, “IntelliLight: A reinforcement             rently a Full Professor with the School of Control and Computer Engineering,
+     learning approach for intelligent traffic light control,” in Proc. 24th         North China Electric Power University, Beijing. He has published more than
+     ACM SIGKDD Int. Conf. Knowl. Discovery Data Mining, Jul. 2018,                  80 papers in journals and conferences, like IEEE T RANSACTIONS ON PARAL -
+     pp. 2496–2505.                                                                  LEL AND D ISTRIBUTED S YSTEMS , IEEE/ACM T RANSACTIONS ON N ET-
+[29] C. Wu, A. Kreidieh, K. Parvate, E. Vinitsky, and A. M Bayen, “Flow:             WORKING , IEEE T RANSACTIONS ON C OMPUTERS , IEEE T RANSACTIONS
+     Architecture and benchmarking for reinforcement learning in traffic             ON S ERVICES C OMPUTING , IEEE T RANSACTIONS ON AUTOMATION S CI -
+     control,” 2017, arXiv:1710.05465.                                               ENCE AND E NGINEERING , IEEE T RANSACTIONS ON C OMPUTER -A IDED
+[30] T. P. Lillicrap et al., “Continuous control with deep reinforcement             D ESIGN OF I NTEGRATED C IRCUITS AND S YSTEMS, IEEE T RANSACTIONS
+     learning,” 2015, arXiv:1509.02971.                                              ON C LOUD C OMPUTING , IEEE T RANSACTIONS ON I NTELLIGENT T RANS -
+                                                                                     PORTATION S YSTEMS, IEEE T RANSACTIONS ON N ETWORK AND S ER -
+[31] C. Chen et al., “Toward a thousand lights: Decentralized deep reinforce-
+                                                                                     VICE M ANAGEMENT , IEEE N ETWORK , HPCA, CIKM, ICPP, CCGrid, and
+     ment learning for large-scale traffic signal control,” in Proc. AAAI Conf.
+     Artif. Intell., 2020, vol. 34, no. 4, pp. 3414–3421.                            Euro-Par. His research interests include distributed systems, deep learning,
+                                                                                     cloud computing, and process mining. He is the Co-Chair of the Journal of
+[32] X. Liang, X. Du, G. Wang, and Z. Han, “A deep reinforcement learning
+                                                                                     Cloud Computing.
+     network for traffic light cycle control,” IEEE Trans. Veh. Technol.,
+     vol. 68, no. 2, pp. 1243–1253, Feb. 2019.
+[33] K. Ahn, H. Rakha, A. Trani, and M. Van Aerde, “Estimating vehicle
+     fuel consumption and emissions based on instantaneous speed and
+     acceleration levels,” J. Transp. Eng., vol. 128, no. 2, pp. 182–190,
+     Mar. 2002.
+[34] M. Keller, S. Hausberger, C. Matzer, P. Wüthrich, and B. Notter,
+     “Handbook of emission factors for road transport (HBEFA) 3.1,” Quick
+     Reference, INFRAS, Zurich, Switzerland, Tech. Rep. I-20/2009, 2010.
+[35] M. Treiber and A. Kesting, “The intelligent driver model with
+     stochasticity-new insights into traffic flow oscillations,” Transp. Res.
+     Proc., vol. 23, pp. 174–187, Jan. 2017.                                                                     Shen Wang (Senior Member, IEEE) received the
+                                                                                                                 M.Eng. degree from Wuhan University, China,
+                                                                                                                 and the Ph.D. degree from Dublin City Univer-
+                                                                                                                 sity, Ireland. Some key industry partners of his
+                                                                                                                 applied research are IBM Research Brazil, Boeing
+                                                                                                                 Research and Technology Europe, and Huawei
+                          Jiaying Guo (Graduate Student Member, IEEE)
+                                                                                                                 Ireland Research Centre. He is currently an Assistant
+                          received the B.Sc. degree from University College
+                                                                                                                 Professor with the School of Computer Science,
+                          Dublin, Ireland, and the B.Eng. degree from the
+                                                                                                                 University College Dublin, Ireland. He has been
+                          Beijing University of Technology, China, in 2020.
+                                                                                                                 involved with several EU projects as a co-PI, the WP,
+                          She is currently pursuing the Ph.D. degree with
+                                                                                                                 and a task leader of big trajectory data streaming
+                          the School of Computer Science, University Col-
+                                                                                     for air traffic control and trustworthy AI for intelligent cybersecurity systems.
+                          lege Dublin. Her research interests include the
+                                                                                     His research interests include connected autonomous vehicles, explainable
+                          multi-agent systems of intelligent transportation,
+                                                                                     artificial intelligence, and security and privacy for mobile networks. He was
+                          reinforcement learning, mix-autonomy traffic, and
+                                                                                     a recipient of the IEEE Intelligent Transportation Systems Society Young
+                          connected autonomous vehicles.
+                                                                                     Professionals Travelling Fellowship in 2022.
+

@@ -1,14 +1,15 @@
 # CoTV 原文结果 vs 本项目复现（1×1 grid）
 
 > 更新：2026-12-07
-> 论文：CoTV, IEEE T-ITS 2023（arXiv:2201.13143v2）
-> 原文位置：`papers/CoTV_2023_TITS_arXiv2201.13143.pdf`；表格提取：`papers/CoTV_2023_TITS_arXiv2201.13143.txt`
-> 上游代码：GitHub `Guojyjy/CoTV`（`git clone` 因远端 EOF 失败，正在 zip 重试；结果对比以论文 Table III 为准，本地 `flow/` 已有 CoTV 代码）
+> 论文：CoTV, **IEEE T-ITS, Vol. 24, No. 10, Oct. 2023, pp. 10501–10512；DOI 10.1109/TITS.2023.3276416**
+> 正式版原文：`papers/CoTV_2023_TITS_published.pdf`（Table III 在 p.10509，PDF 中为图片）；文本：`papers/CoTV_2023_TITS_published.txt`
+> arXiv 版：`papers/CoTV_2023_TITS_arXiv2201.13143.pdf` / `.txt`（Table III 数值与正式版逐项核对一致）
+> 上游代码：GitHub `Guojyjy/CoTV`（`git clone` 因远端 EOF 失败，正在 zip 重试；结果对比以正式版 Table III 为准，本地 `flow/` 已有 CoTV 代码）
 > 本项目 run：`E00__CoTV_grid__none__hna__s42__20261207-1548`
 
 ## 1. 原文 Table III（1×1 grid，100% CAV）
 
-原文说明：所有数值为 **18 episodes 平均**；百分比相对 Baseline。
+原文说明：所有数值为 **18 episodes 平均**；百分比相对 Baseline。数值来源：正式版 Table III（p.10509），并与 arXiv v2 文本逐项核对一致。
 
 | Method | Travel time (s) | Delay (s) | Fuel (l/100km) | CO₂ (g/km) | TTC |
 |---|---:|---:|---:|---:|---:|
