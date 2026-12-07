@@ -254,8 +254,18 @@ def main() -> int:
     run_dir = ROOT / "artifacts" / "runs" / run_id
 
     env = os.environ.copy()
+    # Keep BLAS/OpenMP single-threaded per worker: 15 Ray workers + PyCharm on
+    # a 16-core box otherwise oversubscribe and thrash.
+    for _k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS",
+               "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        env.setdefault(_k, "1")
     for k, v in (cfg.get("env_vars", {}) or {}).items():
         env[str(k)] = str(v)
+    # Optional "workers: N" in YAML: leave cores for PyCharm/OS.
+    workers = cfg.get("workers")
+    if workers is not None:
+        env["N_CPUS"] = str(int(workers))
+        env["N_ROLLOUTS"] = str(int(workers))
     env["PYTHONHASHSEED"] = str(seed)
     env["SEED"] = str(seed)
     env["SUMO_SEED"] = str(seed * 1000)

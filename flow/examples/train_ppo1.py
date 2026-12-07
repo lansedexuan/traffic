@@ -317,8 +317,10 @@ def train_rllib(submodule, flags):
         print(f"[ITS] USE_ITS=0, run pure CoTV env (no predictor wrapper)")
 
     # === 准备 RLlib 训练配置 ===
-    n_cpus = submodule.N_CPUS
-    n_rollouts = submodule.N_ROLLOUTS
+    # Worker count is overridable from the runner/config so we can leave
+    # headroom for PyCharm and the OS on a 16-core machine.
+    n_cpus = int(os.getenv("N_CPUS", getattr(submodule, "N_CPUS", 15)))
+    n_rollouts = int(os.getenv("N_ROLLOUTS", getattr(submodule, "N_ROLLOUTS", n_cpus)))
     policy_graphs = getattr(submodule, "POLICY_GRAPHS", None)
     policy_mapping_fn = getattr(submodule, "policy_mapping_fn", None)
     policies_to_train = getattr(submodule, "policies_to_train", None)

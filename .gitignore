@@ -71,9 +71,9 @@ Thumbs.db
 # git 只跟踪项目代码；以下内容保留在本地，但不进入 git
 docs/
 papers/
-experiments/
-results/
-manifests/
+/experiments/
+/results/
+/manifests/
 .claude/
 .mcp.json
 /CLAUDE.md

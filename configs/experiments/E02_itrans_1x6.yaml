@@ -7,6 +7,8 @@ scenario: CoTV_grid_16
 ray_name: CoTV_1x6grid
 seeds: [42, 43, 44]
 num_steps: 150
+# 16 cores: leave ~3 cores for PyCharm/OS; 1x6 workers use more memory than 1x1
+workers: 13
 env_vars:
   USE_ITS: "1"
   ITS_USE_AUG_OBS: "1"
