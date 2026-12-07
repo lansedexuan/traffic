@@ -160,3 +160,38 @@
 1. 启动 E00 1×1 seeds 43/44；再跑 1×6 3 seeds + 20-episode 评估。
 2. 用修复后的 collector 重新生成 1×1/1×6 npz（旧 npz 标签错误）。
 3. 开始 GA-ACP：图模块 + 动作条件 + 分位数头；同时清理 duplicate env 注册。
+
+---
+
+## 2026-12-07 — CoTV 原文下载与 1×1 复现对比
+
+**资料**
+
+- 新建 `papers/`：存放论文 PDF/文本与复现对比报告。
+- 下载 CoTV 论文 PDF（arXiv 2201.13143v2，4.0MB）：`papers/CoTV_2023_TITS_arXiv2201.13143.pdf`。
+- `pdftotext -layout` 提取文本：`papers/CoTV_2023_TITS_arXiv2201.13143.txt`。
+- 上游仓库：`external/CoTV_upstream`（git clone 中；仅本地参考，gitignored）。
+
+**原文 Table III（1×1 grid）**
+
+- Baseline: 59.67 / 18.76 / 9.29 / 216.05 / 354.00
+- CoTV: 48.42 / 7.50 / 8.44 / 196.42 / 30.11（Travel time / Delay / Fuel / CO₂ / TTC）
+- 原文说明：18 episodes 平均；百分比相对 Baseline。
+
+**本项目 E00 CoTV 1×1 seed42**
+
+- 48.78 ± 0.42 / 5.48 ± 0.29 / 8.46 ± 0.12 / 196.76 ± 2.88 / 32.35 ± 6.70（20 episodes）。
+
+**对比结论（详见 `papers/CoTV_reproduction_comparison.md`）**
+
+- Travel time +0.75%、Fuel +0.21%、CO₂ +0.17%、TTC +7.44%：与原文 CoTV 很接近。
+- 相对原文 Baseline 的改善：ATT -18.25% vs 原文 -18.85%；Fuel -8.96% vs -9.15%；CO₂ -8.93% vs -9.09%；TTC -90.86% vs -91.49%：方向/幅度一致。
+- Delay 5.48 vs 原文 7.50（-26.9%）：**暂不解读为“更好”**，需先统一 delay 公式/自由流时间（原文 ideal≈40.92s，本项目≈43.30s）。
+- 结论：迁移版 CoTV 的 1×1 复现可信；仍需 3 seeds 与 1×6 才能写“最终复现结论”。
+
+**下一步**
+
+1. 等 seeds 43/44 完成，报告 1×1 3-seed mean±std。
+2. 跑 1×6 3 seeds，对比原文 1×6 CoTV：65.56 / 8.70 / 7.27 / 169.19 / 68.28。
+3. FixedTime cycle=86、20 episodes，对比原文 Baseline。
+4. 把对比写入论文第 5 章与 `docs/02_LITERATURE.md`。

@@ -59,6 +59,13 @@
 
 > P0 smoke（2026-12-07）不是论文结果：1-iteration PPO、1-episode 评估，仅用于验证管线。正式数字以 `experiments/registry.yaml` 中 150-iteration + 20-episode 的 run 为准。
 
+**CoTV 原文复现对比（1×1，2026-12-07）**：
+
+- 本项目 E00 seed42：ATT 48.78、Delay 5.48、Fuel 8.46、CO₂ 196.76、TTC 32.35。
+- 原文 CoTV（Table III，18 episodes）：48.42 / 7.50 / 8.44 / 196.42 / 30.11。
+- 结论：ATT/Fuel/CO₂/TTC 差 0.2–7.4%，复现可信；Delay 低 26.9% 暂不解读为“更好”，需统一 delay 公式/自由流时间。
+- 详见 `papers/CoTV_reproduction_comparison.md`。
+
 ## 6. 已知阻塞 / 风险
 
 | 风险 | 影响 | 缓解 |
