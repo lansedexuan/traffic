@@ -14,6 +14,7 @@ import os
 import glob
 import sys
 import time
+import random
 import argparse
 from collections import deque
 from importlib.machinery import SourceFileLoader
@@ -302,7 +303,7 @@ def _step_env(env, actions):
 
 
 def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
-                         out_path: str, skip: int = 1):
+                         out_path: str, skip: int = 1, seed: int = 42):
     """Collect trajectories and slice correct (X, Y) windows.
 
     P0-1 fix: we first store the full trajectory at a fixed frame interval
@@ -311,8 +312,10 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
     labels are genuinely future frames.
 
     Output npz fields: X, Y, L, H, C, C_per_agent, frame_interval,
-    num_local_edges, tl_ids.
+    num_local_edges, tl_ids, seed.
     """
+    random.seed(seed)
+    os.environ.setdefault("SUMO_SEED", str(int(seed) * 1000))
     flow_params = _load_flow_params_from_any(exp_config)
     print("[collect] make_create_env ...", time.strftime("%H:%M:%S"))
     create_env, _ = make_create_env(params=flow_params, version=0)
@@ -400,6 +403,7 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
         frame_interval=skip,
         num_local_edges=num_local_edges,
         tl_ids=",".join(tl_ids),
+        seed=seed,
     )
     print(
         f"\n✅ [collect_real done] X:{X_arr.shape} Y:{Y_arr.shape} "
@@ -694,6 +698,7 @@ def main():
     p_collect.add_argument("--L", type=int, default=24)
     p_collect.add_argument("--H", type=int, default=6)
     p_collect.add_argument("--skip", type=int, default=2)
+    p_collect.add_argument("--seed", type=int, default=42)
     p_collect.add_argument("--out", type=str,
                            default="checkpoints/its_offline/CoTV_1x1grid_ds.npz")
 
@@ -725,7 +730,7 @@ def main():
     if args.cmd == "collect":
         collect_windows_real(
             args.exp, args.episodes, args.L, args.H,
-            out_path=args.out, skip=args.skip
+            out_path=args.out, skip=args.skip, seed=args.seed
         )
     elif args.cmd == "train":
         train_predictor_real(
