@@ -1,0 +1,239 @@
+"""Training/evaluation utilities for GA-ACP (P1).
+
+Dataset npz fields (produced by the collector):
+  X : [N, L, C]
+  Y : [N, H, C]
+  A : [N, H, A_dim]   optional future actions; zeros if absent
+  L, H, C, C_per_agent, frame_interval, ...
+"""
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import asdict
+from pathlib import Path
+from typing import Optional, Tuple
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader, TensorDataset
+
+from .ga_acp import GAACP, GAACPConfig
+from .quantile import pinball_loss
+
+DEFAULT_N_ACTIONS = 7  # 6 TL phase flags + mean CAV acceleration
+
+
+def load_npz(path: str) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray], dict]:
+    d = np.load(path)
+    X = np.asarray(d["X"], dtype=np.float32)
+    Y = np.asarray(d["Y"], dtype=np.float32)
+    A = np.asarray(d["A"], dtype=np.float32) if "A" in d.files else None
+    meta = {
+        "L": int(d["L"]),
+        "H": int(d["H"]),
+        "C": int(d["C"]),
+        "C_per_agent": int(d["C_per_agent"]) if "C_per_agent" in d.files else None,
+        "frame_interval": int(d["frame_interval"]) if "frame_interval" in d.files else None,
+        "seed": int(d["seed"]) if "seed" in d.files else None,
+    }
+    return X, Y, A, meta
+
+
+def _infer_layout(C: int, c_per_agent: Optional[int]) -> Tuple[int, int]:
+    if c_per_agent and c_per_agent > 0 and C % c_per_agent == 0:
+        return C // c_per_agent, c_per_agent
+    return 1, C
+
+
+def _variable_names(C: int):
+    names = ["density", "speed", "queue", "dist"]
+    return [names[i % 4] for i in range(C)]
+
+
+def _metrics(
+    pred: np.ndarray, target: np.ndarray, last_hist: np.ndarray
+) -> dict:
+    """Per-horizon and per-variable metrics in original scale.
+
+    pred/target: [N,H,C]; last_hist: [N,C].
+    """
+    n, h, c = target.shape
+    per_h = []
+    for hh in range(h):
+        yt = target[:, hh, :]
+        yp = pred[:, hh, :]
+        mae = float(np.mean(np.abs(yp - yt)))
+        mae_p = float(np.mean(np.abs(last_hist - yt)))
+        skill = 1.0 - mae / (mae_p + 1e-12)
+        rmse = float(math.sqrt(np.mean((yp - yt) ** 2)))
+        smape = float(
+            np.mean(2 * np.abs(yp - yt) / (np.abs(yt) + np.abs(yp) + 1e-6)) * 100
+        )
+        per_h.append(dict(horizon=hh + 1, mae=mae, rmse=rmse,
+                          smape=smape, persistence_mae=mae_p, skill=skill))
+    # per-variable (pooled over horizons)
+    per_v = []
+    names = ["density", "speed", "queue", "dist"]
+    for i, name in enumerate(names):
+        idx = np.arange(i, c, 4)
+        if len(idx) == 0:
+            continue
+        yt = target[:, :, idx]
+        yp = pred[:, :, idx]
+        per_v.append(dict(variable=name,
+                          mae=float(np.mean(np.abs(yp - yt))),
+                          rmse=float(math.sqrt(np.mean((yp - yt) ** 2)))))
+    return dict(per_horizon=per_h, per_variable=per_v,
+                overall_mae=float(np.mean(np.abs(pred - target))))
+
+
+def train_ga_acp(
+    data_path: str,
+    ckpt_path: str,
+    epochs: int = 20,
+    batch_size: int = 64,
+    lr: float = 1e-3,
+    weight_decay: float = 1e-4,
+    val_frac: float = 0.2,
+    n_actions: int = DEFAULT_N_ACTIONS,
+    d_model: int = 64,
+    n_heads: int = 4,
+    num_layers: int = 2,
+    dropout: float = 0.1,
+    seed: int = 42,
+    device: Optional[str] = None,
+):
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    device = device or ("cuda:0" if torch.cuda.is_available() else "cpu")
+
+    X, Y, A, meta = load_npz(data_path)
+    N, L, C = X.shape
+    H = Y.shape[1]
+    n_tl, c_per_tl = _infer_layout(C, meta.get("C_per_agent"))
+    if A is None:
+        A = np.zeros((N, H, n_actions), dtype=np.float32)
+    if A.shape[0] != N or A.shape[1] != H:
+        raise ValueError(f"A shape {A.shape} incompatible with X/Y")
+    n_actions = int(A.shape[2])
+
+    n_train = max(1, int(N * (1.0 - val_frac)))
+    if n_train >= N:
+        n_train = N - 1
+    Xtr, Ytr, Atr = X[:n_train], Y[:n_train], A[:n_train]
+    Xva, Yva, Ava = X[n_train:], Y[n_train:], A[n_train:]
+
+    mean = Xtr.reshape(-1, C).mean(axis=0)
+    std = Xtr.reshape(-1, C).std(axis=0) + 1e-6
+    Xtr_n = (Xtr - mean) / std
+    Ytr_n = (Ytr - mean) / std
+    Xva_n = (Xva - mean) / std
+    Yva_n = (Yva - mean) / std
+
+    cfg = GAACPConfig(
+        input_dim=C, past_len=L, horizon=H, n_tl=n_tl, c_per_tl=c_per_tl,
+        n_actions=n_actions, d_model=d_model, n_heads=n_heads,
+        num_layers=num_layers, dropout=dropout,
+    )
+    model = GAACP(cfg).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+
+    ds = TensorDataset(
+        torch.from_numpy(Xtr_n), torch.from_numpy(Ytr_n),
+        torch.from_numpy(Atr),
+    )
+    dl = DataLoader(ds, batch_size=batch_size, shuffle=True, drop_last=False)
+
+    best_val = None
+    best_state = None
+    history = []
+    for ep in range(1, epochs + 1):
+        model.train()
+        total = 0.0
+        n_seen = 0
+        for xb, yb, ab in dl:
+            xb = xb.to(device); yb = yb.to(device); ab = ab.to(device)
+            out = model(xb, ab)
+            loss = pinball_loss(out.quantiles, yb, cfg.quantiles)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            total += float(loss.item()) * xb.size(0)
+            n_seen += xb.size(0)
+        train_loss = total / max(1, n_seen)
+
+        # validation in original scale
+        model.eval()
+        preds = []
+        with torch.no_grad():
+            for i in range(0, len(Xva), batch_size):
+                xb = torch.from_numpy(Xva_n[i:i + batch_size]).to(device)
+                ab = torch.from_numpy(Ava[i:i + batch_size]).to(device)
+                preds.append(model(xb, ab).mean.cpu().numpy())
+        pred = np.concatenate(preds, axis=0) if preds else np.zeros_like(Yva)
+        pred = pred * std + mean
+        last_hist = Xva[:, -1, :]
+        m = _metrics(pred, Yva, last_hist)
+        val_mae = m["overall_mae"]
+        history.append(dict(epoch=ep, train_loss=train_loss, val_mae=val_mae))
+        print(f"[ga_acp] ep{ep:02d} loss={train_loss:.5f} val_mae={val_mae:.5f}")
+        if best_val is None or val_mae < best_val:
+            best_val = val_mae
+            best_state = {k: v.detach().cpu().clone()
+                          for k, v in model.state_dict().items()}
+
+    if best_state is not None:
+        model.load_state_dict(best_state)
+
+    ckpt = {
+        "config": asdict(cfg),
+        "state_dict": model.state_dict(),
+        "norm": {"mean": mean, "std": std},
+        "meta": meta,
+        "val_metrics": m,
+        "history": history,
+    }
+    Path(ckpt_path).parent.mkdir(parents=True, exist_ok=True)
+    torch.save(ckpt, ckpt_path)
+    print(f"[ga_acp] saved -> {ckpt_path}")
+    return ckpt
+
+
+def evaluate_ga_acp(
+    data_path: str,
+    ckpt_path: str,
+    batch_size: int = 256,
+    device: Optional[str] = None,
+) -> dict:
+    device = device or ("cuda:0" if torch.cuda.is_available() else "cpu")
+    X, Y, A, meta = load_npz(data_path)
+    N, L, C = X.shape
+    H = Y.shape[1]
+    payload = torch.load(ckpt_path, map_location=device, weights_only=False)
+    cfg = GAACPConfig(**payload["config"])
+    model = GAACP(cfg).to(device)
+    model.load_state_dict(payload["state_dict"], strict=True)
+    model.eval()
+    mean = payload["norm"]["mean"]
+    std = payload["norm"]["std"]
+    if A is None:
+        A = np.zeros((N, H, cfg.n_actions), dtype=np.float32)
+    Xn = (X - mean) / std
+    preds = []
+    with torch.no_grad():
+        for i in range(0, N, batch_size):
+            xb = torch.from_numpy(Xn[i:i + batch_size]).to(device)
+            ab = torch.from_numpy(A[i:i + batch_size]).to(device)
+            preds.append(model(xb, ab).mean.cpu().numpy())
+    pred = np.concatenate(preds, axis=0) * std + mean
+    m = _metrics(pred, Y, X[:, -1, :])
+    m["n"] = int(N)
+    return m
+
+
+def save_metrics(metrics: dict, path: str) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(json.dumps(metrics, ensure_ascii=False, indent=2),
+                          encoding="utf-8")
