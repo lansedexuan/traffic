@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Launch one or more CoTV training runs detached from the Claude/IDE session.
+# Launch one or more CoTV training runs **sequentially**, detached from the
+# Claude/IDE session. Never runs seeds in parallel (each seed already uses
+# 13-15 SUMO workers).
 #
 # Usage:
 #   scripts/launch_training.sh configs/experiments/E00_cotv_1x6.yaml 42 43 44
 #
 # The run itself writes artifacts/runs/<run_id>/train.log; this launcher adds a
-# console log under artifacts/launcher/ for tail -f. Attach a new terminal
-# window (PyCharm Terminal or system terminal) and monitor with:
+# batch console log under artifacts/launcher/. Monitor in a NEW terminal:
 #   python scripts/plot_training.py --list
 #   python scripts/plot_training.py --run-id <run_id> --watch --interval 15
 set -euo pipefail
@@ -23,17 +24,30 @@ cd "$ROOT"
 
 mkdir -p artifacts/launcher
 TS="$(date +%Y%m%d-%H%M%S)"
-for SEED in "$@"; do
-  LOG="artifacts/launcher/$(basename "$CONFIG" .yaml)_s${SEED}_${TS}.log"
-  echo "launching $CONFIG seed=$SEED -> $LOG"
-  nohup python scripts/run_experiment.py --config "$CONFIG" --seed "$SEED" \
-    > "$LOG" 2>&1 &
-  echo "  pid=$!  log=$LOG"
-done
+LOG="artifacts/launcher/$(basename "$CONFIG" .yaml)_batch_${TS}.log"
 
+# Sequential loop inside one detached process. Seed N+1 starts only after seed
+# N exits; a failure stops the batch so it can be diagnosed instead of silently
+# producing fewer seeds.
+nohup bash -c '
+  CONFIG="$1"; shift
+  for SEED in "$@"; do
+    echo "=== $(date "+%F %T") seed ${SEED} start ==="
+    python scripts/run_experiment.py --config "$CONFIG" --seed "$SEED"
+    RC=$?
+    echo "=== $(date "+%F %T") seed ${SEED} exit ${RC} ==="
+    if [ "$RC" -ne 0 ]; then
+      echo "batch stopped at seed ${SEED} (rc=${RC})"
+      exit "$RC"
+    fi
+  done
+  echo "=== $(date "+%F %T") batch complete ==="
+' _ "$CONFIG" "$@" > "$LOG" 2>&1 &
+
+echo "launched batch pid=$!  log=$LOG"
 echo
 echo "Monitor in a NEW terminal window (not this Claude session):"
 echo "  cd $ROOT"
 echo "  python scripts/plot_training.py --list"
 echo "  python scripts/plot_training.py --run-id <latest_run_id> --watch --interval 15"
-echo "  tail -f artifacts/launcher/*.log"
+echo "  tail -f $LOG"
