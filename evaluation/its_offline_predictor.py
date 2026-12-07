@@ -29,7 +29,10 @@ _ROOT_FOR_SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SRC_DIR = os.path.join(_ROOT_FOR_SRC, "src")
 if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
-from cotvts.predictors.dataset import make_windows_from_trajectories
+from cotvts.predictors.dataset import (
+    make_action_windows,
+    make_windows_from_trajectories,
+)
 
 # ========= 按你的工程实际路径改一下这里的 import =========
 # iTransformer.py 在 flow/flow/envs/multiagent/iTransformer.py，
@@ -270,6 +273,33 @@ def _sample_actions(env, obs, tl_ids_set):
     return actions
 
 
+def _action_vector(actions, tl_ids, tl_ids_set):
+    """Compact action vector for action-conditioned forecasting.
+
+    Layout: [TL_0_switch, ..., TL_{N-1}_switch, mean_CAV_acceleration].
+    For ``skip > 1`` the TL flag is the last substep's request and the CAV
+    component is the mean acceleration over the substeps.
+    """
+    vec = []
+    for tl in tl_ids:
+        a = actions.get(tl, 0)
+        try:
+            flag = 1.0 if float(np.asarray(a).ravel()[0]) > 0.0 else 0.0
+        except Exception:
+            flag = 0.0
+        vec.append(flag)
+    cav = []
+    for k, a in actions.items():
+        if k in tl_ids_set:
+            continue
+        try:
+            cav.append(float(np.asarray(a).ravel()[0]))
+        except Exception:
+            continue
+    vec.append(float(np.mean(cav)) if cav else 0.0)
+    return np.asarray(vec, dtype=np.float32)
+
+
 def _step_env(env, actions):
     """Step a Gym/Gymnasium multi-agent env.
 
@@ -325,8 +355,10 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
     print(f"[collect] env created in {time.time() - t0:.2f}s")
 
     trajectories = []
+    action_trajectories = []
     tl_ids = []
     num_local_edges = 4
+    action_dim = None
 
     for ep in range(episodes):
         ret = env.reset()
@@ -343,8 +375,10 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
             or max(len(v) for v in edge_map.values())
         )
 
-        # Frame 0 at reset.
+        # Frame 0 at reset; action 0 is a dummy (no action led to frame 0).
+        action_dim = len(tl_ids) + 1
         traj = [get_real_features(env, tl_ids, edge_map, num_local_edges)]
+        action_traj = [np.zeros(action_dim, dtype=np.float32)]
 
         done_all = False
         step_cnt = 0
@@ -358,21 +392,39 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
             # stale actions; do NOT break just because one CAV finished, or the
             # recorded frame interval would silently become 1 s instead of
             # `skip` s.
+            frame_actions = []
             for _ in range(max(1, skip)):
                 actions = _sample_actions(env, obs, tl_ids_set)
+                frame_actions.append(
+                    _action_vector(actions, tl_ids, tl_ids_set)
+                )
                 obs, done, global_done = _step_env(env, actions)
                 if global_done or (done and all(done.values())):
                     done_all = True
                     break
             if obs is None:
                 break
+            if frame_actions:
+                vec = frame_actions[-1].copy()
+                vec[-1] = float(np.mean([a[-1] for a in frame_actions]))
+                action_traj.append(vec)
+            else:
+                action_traj.append(np.zeros(action_dim, dtype=np.float32))
             traj.append(get_real_features(env, tl_ids, edge_map, num_local_edges))
 
         traj_arr = np.stack(traj, axis=0).astype(np.float32)
+        act_arr = np.stack(action_traj, axis=0).astype(np.float32)
+        if act_arr.shape[0] != traj_arr.shape[0]:
+            raise RuntimeError(
+                f"action/traj length mismatch: {act_arr.shape[0]} vs "
+                f"{traj_arr.shape[0]}"
+            )
         trajectories.append(traj_arr)
+        action_trajectories.append(act_arr)
         print(
             f"[collect] episode {ep + 1}/{episodes}: "
-            f"frames={traj_arr.shape[0]}, C={traj_arr.shape[1]}"
+            f"frames={traj_arr.shape[0]}, C={traj_arr.shape[1]}, "
+            f"A={act_arr.shape[1]}"
         )
 
     env.close()
@@ -380,10 +432,22 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
     X_arr, Y_arr, _ = make_windows_from_trajectories(
         trajectories, L=L, H=H, stride=1
     )
+    A_list = [
+        make_action_windows(at, L=L, H=H, stride=1)[0]
+        for at in action_trajectories
+    ]
+    A_arr = np.concatenate(A_list, axis=0) if A_list else np.empty(
+        (0, H, action_dim or 0), dtype=np.float32
+    )
     if X_arr.shape[0] == 0:
         raise RuntimeError(
             "No samples collected. Check episodes/L/H/skip; "
             f"trajectory frames were {[t.shape[0] for t in trajectories]}."
+        )
+    if A_arr.shape[0] != X_arr.shape[0]:
+        raise RuntimeError(
+            f"action/feature window count mismatch: {A_arr.shape[0]} vs "
+            f"{X_arr.shape[0]}"
         )
 
     dirn = os.path.dirname(out_path)
@@ -396,6 +460,7 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
         out_path,
         X=X_arr,
         Y=Y_arr,
+        A=A_arr,
         L=L,
         H=H,
         C=C_total,
@@ -403,6 +468,7 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
         frame_interval=skip,
         num_local_edges=num_local_edges,
         tl_ids=",".join(tl_ids),
+        action_dim=A_arr.shape[-1],
         seed=seed,
     )
     print(
