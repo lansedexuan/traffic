@@ -40,6 +40,19 @@ def test_action_conditioning_changes_output():
     assert not torch.allclose(m0, m1)
 
 
+def test_ablation_flags_disable_graph_and_action():
+    model = _model(use_graph=False, use_action=False)
+    x = torch.randn(2, 8, 12)
+    a0 = torch.zeros(2, 3, 4)
+    a1 = torch.ones(2, 3, 4)
+    with torch.no_grad():
+        m0 = model(x, a0).mean
+        m1 = model(x, a1).mean
+    # action inputs must not affect an ablation without action conditioning
+    assert torch.allclose(m0, m1)
+    assert m0.shape == (2, 3, 12)
+
+
 def test_quantiles_are_sorted():
     model = _model()
     x = torch.randn(4, 8, 12)

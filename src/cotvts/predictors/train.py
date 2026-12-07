@@ -116,6 +116,8 @@ def train_ga_acp(
     n_heads: int = 4,
     num_layers: int = 2,
     dropout: float = 0.1,
+    use_graph: bool = True,
+    use_action: bool = True,
     seed: int = 42,
     device: Optional[str] = None,
 ):
@@ -150,6 +152,7 @@ def train_ga_acp(
         input_dim=C, past_len=L, horizon=H, n_tl=n_tl, c_per_tl=c_per_tl,
         n_actions=n_actions, d_model=d_model, n_heads=n_heads,
         num_layers=num_layers, dropout=dropout,
+        use_graph=use_graph, use_action=use_action,
     )
     model = GAACP(cfg).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)

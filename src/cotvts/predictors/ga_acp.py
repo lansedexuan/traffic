@@ -44,6 +44,8 @@ class GAACPConfig:
     num_layers: int = 2
     dropout: float = 0.1
     quantiles: Sequence[float] = DEFAULT_QUANTILES
+    use_graph: bool = True
+    use_action: bool = True
 
     def __post_init__(self):
         self.quantiles = tuple(float(q) for q in self.quantiles)
@@ -77,11 +79,17 @@ class GAACP(nn.Module):
         self.encoder = nn.TransformerEncoder(
             layer, num_layers=c.num_layers, enable_nested_tensor=False
         )
-        self.graph = GraphMixer(
-            c.d_model, c.n_tl, c.c_per_tl, c.n_heads, c.dropout
+        self.graph = (
+            GraphMixer(c.d_model, c.n_tl, c.c_per_tl, c.n_heads, c.dropout)
+            if c.use_graph else None
         )
-        self.act_encoder = ActionEncoder(c.n_actions, c.d_model, c.dropout)
-        self.queries = HorizonActionQueries(c.horizon, c.d_model)
+        if c.use_action:
+            self.act_encoder = ActionEncoder(c.n_actions, c.d_model, c.dropout)
+            self.queries = HorizonActionQueries(c.horizon, c.d_model)
+        else:
+            self.static_queries = nn.Parameter(
+                torch.zeros(1, c.horizon, c.d_model)
+            )
         self.decoder = nn.MultiheadAttention(
             c.d_model, c.n_heads, dropout=c.dropout, batch_first=True
         )
@@ -112,22 +120,26 @@ class GAACP(nn.Module):
         tokens = self.proj_time(x.transpose(1, 2)) + self.var_embed
         tokens = self.encoder(tokens)
 
-        # 2) graph mixing across TL nodes
-        if adj is None:
-            adj = self.default_adj
-        tokens = self.graph(tokens, adj)
+        # 2) graph mixing across TL nodes (ablatable)
+        if c.use_graph:
+            if adj is None:
+                adj = self.default_adj
+            tokens = self.graph(tokens, adj)
 
-        # 3) action-conditioned horizon queries
-        if actions is None:
-            actions = torch.zeros(
-                b, c.horizon, c.n_actions, device=x.device, dtype=x.dtype
-            )
-        if actions.shape[1] != c.horizon:
-            raise ValueError(
-                f"actions horizon {actions.shape[1]} != {c.horizon}"
-            )
-        act_emb = self.act_encoder(actions)
-        queries = self.queries(act_emb)
+        # 3) action-conditioned horizon queries (ablatable)
+        if c.use_action:
+            if actions is None:
+                actions = torch.zeros(
+                    b, c.horizon, c.n_actions, device=x.device, dtype=x.dtype
+                )
+            if actions.shape[1] != c.horizon:
+                raise ValueError(
+                    f"actions horizon {actions.shape[1]} != {c.horizon}"
+                )
+            act_emb = self.act_encoder(actions)
+            queries = self.queries(act_emb)
+        else:
+            queries = self.static_queries.expand(b, -1, -1)
 
         # 4) cross-attention decoder
         ctx, _ = self.decoder(queries, tokens, tokens)

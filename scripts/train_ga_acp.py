@@ -58,6 +58,10 @@ def main() -> int:
     tr.add_argument("--heads", type=int, default=4)
     tr.add_argument("--layers", type=int, default=2)
     tr.add_argument("--dropout", type=float, default=0.1)
+    tr.add_argument("--no-graph", action="store_true",
+                    help="ablation: disable graph mixing")
+    tr.add_argument("--no-action", action="store_true",
+                    help="ablation: ignore action conditioning")
     tr.add_argument("--seed", type=int, default=42)
     tr.add_argument("--device", default=None)
 
@@ -74,7 +78,8 @@ def main() -> int:
             args.data, args.ckpt, epochs=args.epochs, batch_size=args.bs,
             lr=args.lr, val_frac=args.val_frac, n_actions=args.n_actions,
             d_model=args.d_model, n_heads=args.heads, num_layers=args.layers,
-            dropout=args.dropout, seed=args.seed, device=args.device,
+            dropout=args.dropout, use_graph=not args.no_graph,
+            use_action=not args.no_action, seed=args.seed, device=args.device,
         )
         _print_metrics(ckpt["val_metrics"])
     else:
