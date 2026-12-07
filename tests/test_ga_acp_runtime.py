@@ -2,6 +2,7 @@
 import numpy as np
 
 from cotvts.control.ga_acp_runtime import GAACPRuntime
+from cotvts.control.pfcc import PFCCController
 from cotvts.predictors.train import train_ga_acp
 
 
@@ -35,3 +36,10 @@ def test_runtime_predict_and_potential(tmp_path):
     # A single history without batch dim is accepted.
     mean1, _ = rt.predict(X[0], A[0])
     assert mean1.shape == (1, H, C)
+
+    ctrl = PFCCController(rt)
+    vec = ctrl.select_signal_actions(X[0], A[0, 0], n_tl=2)
+    assert vec.shape == (3,)
+    assert set(vec[:2].tolist()) <= {0.0, 1.0}
+    assert vec[2] == A[0, 0, 2]
+    assert np.isfinite(ctrl.potential(X[0], vec))
