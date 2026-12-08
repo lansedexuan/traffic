@@ -280,6 +280,9 @@ def main() -> int:
     partial_path = out_path.with_suffix(".partial.npz")
     c_pa = 0
     n_actions = 0
+    n_edges = 0
+    num_observed = 1
+    tl_ids: list[str] = []
 
     def _save(path: Path) -> None:
         """Persist whatever has been collected so far (crash-safe)."""
@@ -295,7 +298,25 @@ def main() -> int:
             L=args.L, H=args.H, C=X_arr.shape[-1], C_per_agent=c_pa,
             frame_interval=args.skip, seed=args.seed,
             action_dim=n_actions,
+            # P0-2 feature contract: the runtime wrapper asserts these
+            # before using the predictor for control.
+            num_local_edges=n_edges,
+            num_observed=num_observed,
+            phase=1,
+            feature_version="v2",
+            tl_ids=",".join(str(t) for t in tl_ids),
         )
+
+    reporter = None
+    try:
+        from cotvts.utils.progress import ProgressReporter
+        cf_name = Path(args.out).stem
+        reporter = ProgressReporter(
+            name=f"cf:{cf_name}", total=args.episodes, unit="episode",
+            kind="cf", key=cf_name,
+        )
+    except Exception:
+        reporter = None
 
     for ep in range(args.episodes):
         # Fresh env per episode: loadState invalidates Flow's kernel
@@ -385,6 +406,12 @@ def main() -> int:
         if frame >= max_frames:
             print(f"[cf] episode {ep + 1}: no green anchor, skipped")
         _shutdown_env(env)
+        if reporter is not None:
+            reporter.update(
+                ep + 1, episode=ep + 1, pairs=len(pair_ids),
+            )
+    if reporter is not None:
+        reporter.finish()
     if not Xs:
         raise RuntimeError("no counterfactual pairs collected")
     _save(out_path)

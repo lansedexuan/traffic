@@ -41,12 +41,25 @@ warnings.filterwarnings("ignore", module="gymnasium")
 
 # TODO
 class PrettyPrintCallback(tune.Callback):
-    def __init__(self, num_cpus=0, num_gpus=0):
+    def __init__(self, num_cpus=0, num_gpus=0, total_steps=0):
         super().__init__()
         self.iter_count = 0
         self.num_cpus = num_cpus
         self.num_gpus = num_gpus
         self.start_time = time.time()
+        # Shared progress file for scripts/progress.py; never break training.
+        self.progress = None
+        try:
+            from cotvts.utils.progress import ProgressReporter
+            run_name = os.getenv("RAY_EXPERIMENT_NAME") or (
+                f"SEED{os.getenv('SEED', '?')}"
+            )
+            self.progress = ProgressReporter(
+                name=run_name, total=int(total_steps or 0),
+                unit="iter", kind="rl", key=run_name,
+            )
+        except Exception:
+            self.progress = None
 
     def on_trial_result(self, iteration, trials, trial, result, **info):
         self.iter_count += 1
@@ -81,6 +94,21 @@ class PrettyPrintCallback(tune.Callback):
               f"{safe(ep_reward_min):>12} | {safe(ep_reward_max):>12} | {safe(ep_len_mean,2):>11} | "
               f"{int(self.num_cpus):4d} | {int(self.num_gpus):4d}")
         print("=" * 95)
+
+        if self.progress is not None:
+            self.progress.update(
+                iter_no,
+                episode_reward_mean=float(ep_reward_mean or 0.0),
+                episode_len_mean=float(ep_len_mean or 0.0),
+            )
+
+    def on_trial_complete(self, iteration, trials, trial, **info):
+        if self.progress is not None:
+            self.progress.finish()
+
+    def on_trial_error(self, iteration, trials, trial, **info):
+        if self.progress is not None:
+            self.progress.fail()
 
 
 
@@ -476,7 +504,10 @@ def train_rllib(submodule, flags):
             num_to_keep=5
         ),
         verbose=0,
-        callbacks=[PrettyPrintCallback(num_cpus=n_cpus, num_gpus=num_gpus)],
+        callbacks=[PrettyPrintCallback(
+            num_cpus=n_cpus, num_gpus=num_gpus,
+            total_steps=int(flags.num_steps),
+        )],
     )
 
     tuner = tune.Tuner(

@@ -120,6 +120,35 @@ def build_tl_edge_map(env, tl_ids: Sequence[str]) -> dict:
     return edge_map
 
 
+def build_tl_out_edge_map(env, tl_ids: Sequence[str],
+                          edge_map: dict) -> dict:
+    """Derive outgoing edges for CoTV grid TLs from incoming-edge names.
+
+    CoTV's grid reward assumes incoming order [bot, right, top, left] and
+    derives the corresponding outgoing edges by name.  Non-grid networks
+    (e.g. Dublin SumoNetwork) return an empty map; callers must not silently
+    fall back to queue in that case.
+    """
+    out = {}
+    for tl in tl_ids:
+        ins = edge_map.get(str(tl), [])[:4]
+        if len(ins) < 4:
+            continue
+        try:
+            bot, right, top, left = [str(e) for e in ins]
+            out[str(tl)] = [
+                "bot" + bot[3:5] + str(int(bot.split("_")[1]) + 1),
+                "right" + str(int(right.split("_")[0].strip("right")) + 1)
+                + "_" + right.split("_")[1],
+                "top" + top[3:5] + str(int(top.split("_")[1]) - 1),
+                "left" + str(int(left.split("_")[0].strip("left")) - 1)
+                + "_" + left.split("_")[1],
+            ]
+        except Exception:
+            continue
+    return out
+
+
 def get_real_features(
     env,
     tl_ids: Sequence[str],

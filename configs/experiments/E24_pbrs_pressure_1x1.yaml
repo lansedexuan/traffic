@@ -1,0 +1,44 @@
+# E24: reward-aligned pressure PBRS (1x1 pilot).
+# E05/E17/E18 shaped CoTV's pressure reward with a *queue* potential, a target
+# mismatch (docs/22_CONTROL_CODE_ANALYSIS.md).  Here Phi(s) = out_traffic -
+# in_traffic computed exactly like CoTV.compute_reward (counts / w_max), so the
+# shaping term is in the same units as the TL reward.  Lookahead stays OFF so
+# PPO log-probs remain valid.  No queue calibration is involved: the potential
+# is state-only and does not call the predictor.
+id: E24
+name: cotv_pbrs_pressure_1x1
+hypothesis: "With the PBRS potential aligned to CoTV's pressure reward (instead of a queue proxy), prediction/mechanism shaping no longer fights the reward and improves sample efficiency."
+scenario: CoTV_grid
+ray_name: CoTV_1x1grid
+seeds: [42, 43, 44]
+num_steps: 150
+workers: 15
+env_vars:
+  USE_ITS: "0"
+  PFCC: "1"
+  PFCC_CKPT: "checkpoints/ga_acp_1x1_phase_causal_s42_e80.pt"
+  PFCC_LOOKAHEAD: "0"
+  PFCC_PBRS: "1"
+  PFCC_GAMMA: "0.999"
+  PFCC_HISTORY: "24"
+  PFCC_FRAME_SKIP: "2"
+  PFCC_MIN_GREEN: "10"
+  PFCC_PHI_VARIABLE: "pressure"
+  PFCC_PHI_SCALE: "1.0"
+  PFCC_DEVICE: "cpu"
+model:
+  predictor: ga_acp_phase_causal
+  integration: pbrs
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "3 seeds: s42 48.84/7.92/TTC 29.4 (100%); s43 48.74/7.82/33.6 (100%); s44 degenerate 45.32/4.41/throughput 203/completion 58%. Valid seeds match CoTV ATT/delay (48.81/7.90); TTC lower but unstable -> PBRS closed (ADR-0029). PHI_SCALE=1.0 keeps Phi in reward units."

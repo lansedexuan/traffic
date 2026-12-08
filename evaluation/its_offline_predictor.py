@@ -445,6 +445,17 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
             space.seed(int(seed))
     print(f"[collect] env created in {time.time() - t0:.2f}s")
 
+    reporter = None
+    try:
+        from cotvts.utils.progress import ProgressReporter
+        ds_name = os.path.basename(str(out_path))
+        reporter = ProgressReporter(
+            name=f"collect:{ds_name}", total=episodes, unit="episode",
+            kind="collect", key=ds_name,
+        )
+    except Exception:
+        reporter = None
+
     trajectories = []
     action_trajectories = []
     tl_ids = []
@@ -544,7 +555,14 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
             f"frames={traj_arr.shape[0]}, C={traj_arr.shape[1]}, "
             f"A={act_arr.shape[1]}"
         )
+        if reporter is not None:
+            reporter.update(
+                ep + 1, episode=ep + 1,
+                frames=traj_arr.shape[0],
+            )
 
+    if reporter is not None:
+        reporter.finish()
     env.close()
 
     # Slice per episode so episode ids stay aligned with windows.  A single

@@ -519,6 +519,17 @@ def main() -> int:
     per_episode = []
     max_steps = args.max_steps or (horizon + 5)
 
+    reporter = None
+    try:
+        from cotvts.utils.progress import ProgressReporter
+        eval_name = f"eval:{args.scenario}:s{args.seed_start}"
+        reporter = ProgressReporter(
+            name=eval_name, total=args.episodes, unit="episode",
+            kind="eval", key=eval_name,
+        )
+    except Exception:
+        reporter = None
+
     for ep in range(args.episodes):
         seed = args.seed_start + ep
         env, ep_dir = make_eval_env(seed)
@@ -686,6 +697,15 @@ def main() -> int:
             f"delay={rec.get('delay')} att={rec.get('att')} "
             f"ttc_lt3={rec.get('ttc_lt3')}"
         )
+        if reporter is not None:
+            reporter.update(
+                ep + 1, episode=ep + 1,
+                att=rec.get("att"), delay=rec.get("delay"),
+                completion=rec.get("completion_rate"),
+            )
+
+    if reporter is not None:
+        reporter.finish()
 
     keys = ["att", "delay", "delay_paper", "fuel_l100km", "co2_g_per_km",
             "awt", "depart_delay", "aql_m", "aql_m_exp",

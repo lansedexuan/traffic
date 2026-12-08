@@ -22,7 +22,12 @@ from typing import Optional
 import numpy as np
 from ray.rllib.env import MultiAgentEnv
 
-from .features import build_tl_edge_map, get_real_features, resolve_tl_ids
+from .features import (
+    build_tl_edge_map,
+    build_tl_out_edge_map,
+    get_real_features,
+    resolve_tl_ids,
+)
 from .ga_acp_runtime import GAACPRuntime
 from .mpc import MPCConfig, MPCPlanner
 from .pbrs import PBRSState
@@ -142,7 +147,7 @@ class PFCCWrapper(MultiAgentEnv):
         if self.phi_mode not in {"reference", "cf_action_value"}:
             raise ValueError(f"unknown PFCC_PHI_MODE={phi_mode}")
         self.phi_variable = str(phi_variable).strip().lower()
-        if self.phi_variable not in {"queue", "speed", "density"}:
+        if self.phi_variable not in {"queue", "speed", "density", "pressure"}:
             raise ValueError(f"unknown PFCC_PHI_VARIABLE={phi_variable}")
         self.phi_max_combos = max(2, int(phi_max_combos))
         if os.getenv("PFCC_DEBUG") == "1":
@@ -207,10 +212,18 @@ class PFCCWrapper(MultiAgentEnv):
                 f"{self.runtime.config.n_tl}"
             )
         self._edge_map = build_tl_edge_map(self.env, self._aids)
+        self._edge_map_out = build_tl_out_edge_map(
+            self.env, self._aids, self._edge_map
+        )
         self._num_local_edges = int(
             getattr(self.env, "num_local_edges", 0)
             or max(len(v) for v in self._edge_map.values())
         )
+        if self.phi_variable == "pressure" and not self._edge_map_out:
+            raise ValueError(
+                "PFCC_PHI_VARIABLE=pressure requires a grid TL out-edge map; "
+                "this network does not provide one"
+            )
         feat = self._features()
         self._assert_feature_contract(feat)
         cpa = self._c_per_agent
@@ -372,9 +385,53 @@ class PFCCWrapper(MultiAgentEnv):
         vec[:, :n_tl] = bits.astype(np.float32)
         return vec
 
+    def _reward_w_max(self) -> float:
+        """Normalization used by CoTV's TL reward (counts / w_max)."""
+        net_params = getattr(self.env, "net_params", None)
+        try:
+            ga = net_params.additional_params["grid_array"]
+            max_dist = max(
+                float(ga["short_length"]),
+                float(ga["long_length"]),
+                float(ga["inner_length"]),
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                "PFCC_PHI_VARIABLE=pressure requires the CoTV grid_array "
+                "parameters to reproduce the reward normalization"
+            ) from exc
+        return max_dist / 7.5
+
+    def _current_pressure(self) -> np.ndarray:
+        """CoTV TL reward per intersection: out_traffic - in_traffic.
+
+        Vehicle counts are normalized by ``w_max`` exactly as in
+        ``CoTV.compute_reward``, so the potential is in the same units as the
+        reward it shapes (the earlier queue proxy was not).
+        """
+        w_max = self._reward_w_max()
+        vals = []
+        for aid in self._aids:
+            ins = self._edge_map.get(aid, [])
+            outs = self._edge_map_out.get(aid, [])
+            if not outs:
+                raise RuntimeError(f"no out-edge map for TL {aid}")
+            inc = sum(
+                len(self.env.k.vehicle.get_ids_by_edge(e)) for e in ins
+            ) / w_max
+            out = sum(
+                len(self.env.k.vehicle.get_ids_by_edge(e)) for e in outs
+            ) / w_max
+            vals.append(float(out - inc))
+        return np.asarray(vals, dtype=np.float32)
+
     def _potentials(self, hist: np.ndarray,
                     action: Optional[np.ndarray] = None) -> np.ndarray:
         agg = self.controller.config.potential_agg
+        if self.phi_variable == "pressure":
+            # CoTV reward is negative pressure; the potential is the same
+            # quantity, so PBRS no longer optimises a queue proxy.
+            return self.phi_scale * self._current_pressure()
         if self.phi_mode == "cf_action_value":
             # Phi_i(s) = max_a -queue_i(s, a) = -min_a queue_i(s, a).
             # The candidate set is fixed, so Phi depends on state only and the

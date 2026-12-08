@@ -306,6 +306,16 @@ def train_ga_acp(
     best_state = None
     best_metrics = None
     history = []
+    reporter = None
+    try:
+        from cotvts.utils.progress import ProgressReporter
+        pred_name = Path(str(ckpt_path)).name
+        reporter = ProgressReporter(
+            name=f"train:{pred_name}", total=epochs, unit="epoch",
+            kind="predict", key=pred_name,
+        )
+    except Exception:
+        reporter = None
     for ep in range(1, epochs + 1):
         model.train()
         total = 0.0
@@ -337,11 +347,18 @@ def train_ga_acp(
         val_mae = m["overall_mae"]
         history.append(dict(epoch=ep, train_loss=train_loss, val_mae=val_mae))
         print(f"[ga_acp] ep{ep:02d} loss={train_loss:.5f} val_mae={val_mae:.5f}")
+        if reporter is not None:
+            reporter.update(
+                ep, epoch=ep, train_loss=train_loss, val_mae=val_mae,
+            )
         if best_val is None or val_mae < best_val:
             best_val = val_mae
             best_metrics = m
             best_state = {k: v.detach().cpu().clone()
                           for k, v in model.state_dict().items()}
+
+    if reporter is not None:
+        reporter.finish()
 
     if best_state is not None:
         model.load_state_dict(best_state)

@@ -54,6 +54,9 @@ def main() -> int:
                         "sets queue alpha=0 and hides action effects)")
     p.add_argument("--tl-index", type=int, default=0,
                    help="which TL action dimension to counterfactually flip")
+    p.add_argument("--target-tl-queue", action="store_true",
+                   help="paired metric: compare only the intervened TL's "
+                        "queue channels (pair_id %% n_tl), not all queues")
     p.add_argument("--out-json", default=None)
     args = p.parse_args()
 
@@ -115,6 +118,7 @@ def main() -> int:
             rt.config.quantiles,
         )
         paired = {}
+        c_pa = meta.get("C_per_agent")
         for how in ("mean", "max", "min", "range"):
             pred_d, act_d = [], []
             for pid in np.unique(pair_ids):
@@ -123,8 +127,16 @@ def main() -> int:
                     continue
                 i0, i1 = rows[0], rows[1]
                 pred_d.append(float(scores[i1] - scores[i0]))
-                y0 = _aggregate(Y[i0:i0 + 1, :, qidx], how)[0]
-                y1 = _aggregate(Y[i1:i1 + 1, :, qidx], how)[0]
+                q_use = qidx
+                if args.target_tl_queue and c_pa:
+                    # pair_id = episode * n_tl + intervened_tl (collector
+                    # protocol); score the target TL's own approaches.
+                    n_tl = X.shape[-1] // int(c_pa)
+                    tl = int(pid) % n_tl
+                    q_arr = np.asarray(qidx, dtype=np.int64)
+                    q_use = q_arr[(q_arr // int(c_pa)) == tl]
+                y0 = _aggregate(Y[i0:i0 + 1, :, q_use], how)[0]
+                y1 = _aggregate(Y[i1:i1 + 1, :, q_use], how)[0]
                 act_d.append(float(y1 - y0))
             pred_d = np.asarray(pred_d, dtype=np.float32)
             act_d = np.asarray(act_d, dtype=np.float32)

@@ -51,9 +51,20 @@ nohup bash -c '
 ' _ "$CONFIG" "$@" > "$LOG" 2>&1 &
 
 echo "launched batch pid=$!  log=$LOG"
+
+# One progress window per batch; scripts/progress.py follows the newest active
+# experiment automatically (RL, collector, predictor, eval). Opt out with
+# PROGRESS_WINDOW=0.
+if [ "${PROGRESS_WINDOW:-1}" != "0" ]; then
+  setsid "$ROOT/scripts/open_progress_window.sh" >/dev/null 2>&1 &
+fi
+
 echo
-echo "Monitor in a NEW terminal window (not this Claude session):"
+echo "Progress: a window should open with scripts/progress.py --watch."
+echo "If it did not open, run in a new terminal:"
 echo "  cd $ROOT"
+echo "  python scripts/progress.py --watch"
+echo "Plots and logs:"
 echo "  python scripts/plot_training.py --list"
 echo "  python scripts/plot_training.py --run-id <latest_run_id> --watch --interval 15"
 echo "  tail -f $LOG"
