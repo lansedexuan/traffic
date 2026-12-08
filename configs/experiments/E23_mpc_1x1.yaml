@@ -1,0 +1,47 @@
+# E23: duration-level receding-horizon MPC, 1x1 pilot (I19).
+# GA-ACP H=12 (24 s) scores TL plans "switch at frame k, then hold" vs
+# all-hold; acceptance margin rejects non-improving plans. Only TL actions
+# are planned; CAV policy actions stay unchanged. No PBRS/lookahead/risk mask.
+id: E23
+name: cotv_mpc_1x1
+hypothesis: "Duration-level MPC with an action-conditioned H=12 forecaster reduces unnecessary switching and improves delay/TTC without degrading completion/throughput."
+scenario: CoTV_grid
+ray_name: CoTV_1x1grid
+seeds: [42, 43, 44]
+num_steps: 150
+workers: 15
+env_vars:
+  USE_ITS: "0"
+  PFCC: "1"
+  PFCC_CKPT: "checkpoints/ga_acp_1x1_phase_H12_causal_s42_e80.pt"
+  PFCC_LOOKAHEAD: "0"
+  PFCC_PBRS: "0"
+  PFCC_RISK_MASK: "0"
+  PFCC_MPC: "1"
+  PFCC_MPC_SWITCH_FRAMES: "0,3,6,9"
+  PFCC_MPC_PLAN_EVERY: "6"
+  PFCC_MPC_MARGIN: "0.0"
+  PFCC_MPC_RISK_LAMBDA: "0.0"
+  PFCC_GAMMA: "0.999"
+  PFCC_HISTORY: "24"
+  PFCC_FRAME_SKIP: "2"
+  PFCC_MIN_GREEN: "0"
+  PFCC_MAX_GREEN: "30"
+  PFCC_QUEUE_CALIB: "raw"
+  PFCC_DEVICE: "cpu"
+model:
+  predictor: ga_acp_phase_H12
+  integration: mpc
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "I19 pilot; gate on completion/throughput then ATT/delay/TTC. If negative, stop MPC and write boundary; do not sweep switch frames."

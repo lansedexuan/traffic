@@ -11,6 +11,46 @@ from typing import Optional, Sequence
 import numpy as np
 
 
+def signal_phase_value(env, aid: str) -> float:
+    """Normalized signal state in [0, 1] for one traffic light.
+
+    CoTV drives signals with ``traffic_light.set_state`` ("GrGr"/"rGrG"),
+    which does not change the SUMO program phase index, so ``get_phase`` is
+    constant.  Parse the actual state string instead; fall back to
+    ``env.direction``/``currently_yellow`` and finally ``get_phase``.
+    """
+    state = None
+    try:
+        state = str(env.k.traffic_light.get_state(str(aid)))
+    except Exception:
+        state = None
+    if state:
+        low = state.lower()
+        if "y" in low:
+            yellow = 1.0
+        else:
+            yellow = 0.0
+        # "GrGr"/"yryr": direction 0; "rGrG"/"ryry": direction 1.
+        # Yellow states start with "y" for direction 0 but with "r" for
+        # direction 1, so check the first character rather than "startswith g".
+        direction = 0.0 if low[0] in ("g", "y") else 1.0
+        return float((direction + 0.5 * yellow) / 1.5)
+
+    try:
+        i = int(str(aid).split("center")[-1])
+        direction = float(env.direction[i])
+        yellow = float(env.currently_yellow[i])
+        return float((direction + 0.5 * yellow) / 1.5)
+    except Exception:
+        pass
+
+    try:
+        return max(0.0, min(float(env.k.traffic_light.get_phase(str(aid))) / 10.0,
+                            1.0))
+    except Exception:
+        return 0.0
+
+
 def resolve_tl_ids(env, obs) -> list[str]:
     tl_ids = []
     try:
@@ -64,7 +104,14 @@ def build_tl_edge_map(env, tl_ids: Sequence[str]) -> dict:
     edge_map = {}
     for tl in tl_ids:
         edges = raw.get(tl, raw.get(str(tl), []))
-        edge_map[str(tl)] = [_normalize_edge(e) for e in edges]
+        seen = set()
+        deduped = []
+        for e in edges:
+            name = _normalize_edge(e)
+            if name not in seen:
+                seen.add(name)
+                deduped.append(name)
+        edge_map[str(tl)] = deduped
 
     if not any(edge_map.values()):
         raise RuntimeError(
@@ -139,6 +186,11 @@ def get_real_features(
         tl_vec = []
         for feats in lane_feats:
             tl_vec += list(feats)
+        # Optional phase feature: only when the caller allocates one extra
+        # slot per TL (c_per_agent = 4*edges + 1).  It is appended after the
+        # edge features so existing queue indices stay valid.
+        if len(tl_vec) < c_pa and c_pa > 4 * n_edges:
+            tl_vec.append(signal_phase_value(env, aid))
         if len(tl_vec) < c_pa:
             tl_vec += [0.0] * (c_pa - len(tl_vec))
         out.append(np.asarray(tl_vec[:c_pa], dtype=np.float32))

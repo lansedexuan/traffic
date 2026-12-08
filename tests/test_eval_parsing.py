@@ -77,4 +77,30 @@ def test_parse_queue_metrics(tmp_path: Path):
     out = parse_queue(path)
     assert out["aql_m"] == 2.0
     assert out["aql_m_exp"] == 6.0
+    assert out["aql_m_zero_incl"] == 2.0
+    assert out["aql_m_exp_zero_incl"] == 6.0
     assert out["queue_time_mean"] == 3.0
+
+
+def test_parse_queue_zero_includes_empty_timesteps(tmp_path: Path):
+    path = tmp_path / "queue_empty_step.xml"
+    path.write_text(
+        """<queue-export>
+        <data timestep="0">
+          <lanes>
+            <lane id="a" queueing_time="2.0" queueing_length="1.0"
+                  queueing_length_experimental="4.0"/>
+            <lane id="b" queueing_time="4.0" queueing_length="3.0"
+                  queueing_length_experimental="8.0"/>
+          </lanes>
+        </data>
+        <data timestep="1"><lanes/></data>
+        </queue-export>""",
+        encoding="utf-8",
+    )
+    out = parse_queue(path)
+    assert out["aql_m"] == 2.0            # conditional mean
+    assert out["aql_m_zero_incl"] == 1.0  # (1+3)/(2 steps * 2 lanes)
+    assert out["aql_m_exp_zero_incl"] == 3.0
+    assert out["queue_lanes"] == 2
+    assert out["queue_timesteps"] == 2

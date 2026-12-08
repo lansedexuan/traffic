@@ -54,6 +54,13 @@ def main() -> int:
     p.add_argument("--H", type=int, default=6)
     p.add_argument("--skip", type=int, default=2)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--phase", action="store_true",
+                   help="append one normalized signal-phase feature per TL")
+    p.add_argument("--tl-policy", choices=["phase", "random"], default="phase",
+                   help="signal action policy: semimarkov random greens "
+                        "(phase) or legacy per-second Bernoulli (random)")
+    p.add_argument("--min-green", type=int, default=8)
+    p.add_argument("--max-green", type=int, default=20)
     p.add_argument("--out", required=True)
     args = p.parse_args()
 
@@ -64,6 +71,8 @@ def main() -> int:
     mod.collect_windows_real(
         args.exp, args.episodes, args.L, args.H,
         out_path=args.out, skip=args.skip, seed=args.seed,
+        phase=bool(args.phase), tl_policy=args.tl_policy,
+        min_green=args.min_green, max_green=args.max_green,
     )
 
     out = Path(args.out)
@@ -81,7 +90,10 @@ def main() -> int:
                            "action_dim", "seed") if k in d.files},
         "source": {"exp": args.exp, "episodes": args.episodes,
                    "L": args.L, "H": args.H, "skip": args.skip,
-                   "seed": args.seed},
+                   "seed": args.seed, "phase": bool(args.phase),
+                   "tl_policy": args.tl_policy,
+                   "min_green": args.min_green,
+                   "max_green": args.max_green},
         "collector_git_sha": _git_sha(),
         "created": datetime.now().astimezone().isoformat(timespec="seconds"),
     }

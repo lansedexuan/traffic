@@ -232,7 +232,34 @@ def create_env_with_its(env_config):
             history_len=int(os.environ.get("PFCC_HISTORY", "24")),
             frame_skip=int(os.environ.get("PFCC_FRAME_SKIP", "2")),
             min_green_steps=int(os.environ.get("PFCC_MIN_GREEN", "10")),
+            max_green_steps=int(os.environ.get("PFCC_MAX_GREEN", "30")),
+            lookahead_margin=float(os.environ.get("PFCC_MARGIN", "0.0")),
+            queue_agg=os.environ.get("PFCC_QUEUE_AGG", "max"),
+            potential_agg=os.environ.get("PFCC_PHI_AGG", "mean"),
+            queue_calibration=os.environ.get(
+                "PFCC_QUEUE_CALIB", "calibrated"
+            ),
             phi_scale=float(os.environ.get("PFCC_PHI_SCALE", "1.0")),
+            phi_mode=os.environ.get("PFCC_PHI_MODE", "reference"),
+            phi_variable=os.environ.get("PFCC_PHI_VARIABLE", "queue"),
+            phi_max_combos=int(os.environ.get("PFCC_PHI_MAX_COMBOS", "64")),
+            risk_mask=os.environ.get("PFCC_RISK_MASK", "0") == "1",
+            risk_calib=(
+                os.environ.get("PFCC_RISK_CALIB", "").strip() or None
+            ),
+            risk_threshold_quantile=float(
+                os.environ.get("PFCC_RISK_TAU", "0.6")
+            ),
+            risk_alpha=float(os.environ.get("PFCC_RISK_ALPHA", "0.2")),
+            mpc=os.environ.get("PFCC_MPC", "0") == "1",
+            mpc_margin=float(os.environ.get("PFCC_MPC_MARGIN", "0.0")),
+            mpc_risk_lambda=float(
+                os.environ.get("PFCC_MPC_RISK_LAMBDA", "0.0")
+            ),
+            mpc_plan_every=int(os.environ.get("PFCC_MPC_PLAN_EVERY", "6")),
+            mpc_switch_frames=os.environ.get(
+                "PFCC_MPC_SWITCH_FRAMES", "0,3,6,9"
+            ),
         )
 
     # 读取 rllib 注入的 worker 索引（local worker=0，远程=1,2,...）

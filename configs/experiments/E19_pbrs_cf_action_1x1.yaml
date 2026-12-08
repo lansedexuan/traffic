@@ -1,0 +1,44 @@
+# E19: counterfactual action-value PBRS, 1x1.
+# Phi(s) = -min_a predicted_queue(s, a), evaluated over hold/switch candidate
+# TL actions with the frozen CF-trained GA-ACP.  The candidate set is fixed,
+# so Phi is a state function and PBRS policy invariance is preserved; unlike
+# E17/E18 the potential compares actions instead of scoring one reference.
+id: E19
+name: cotv_pbrs_cf_action_1x1
+hypothesis: "Scoring hold vs switch in the same state with the counterfactual predictor yields shaping that preserves switching and improves closed-loop metrics without degenerating completion/throughput."
+scenario: CoTV_grid
+ray_name: CoTV_1x1grid
+seeds: [42, 43, 44]
+num_steps: 150
+workers: 15
+env_vars:
+  USE_ITS: "0"
+  PFCC: "1"
+  PFCC_CKPT: "checkpoints/ga_acp_1x1_cf200_s42_e80.pt"
+  PFCC_LOOKAHEAD: "0"
+  PFCC_PBRS: "1"
+  PFCC_GAMMA: "0.999"
+  PFCC_HISTORY: "24"
+  PFCC_FRAME_SKIP: "2"
+  PFCC_PHI_MODE: "cf_action_value"
+  PFCC_PHI_AGG: "mean"
+  PFCC_QUEUE_AGG: "mean"
+  PFCC_QUEUE_CALIB: "raw"
+  PFCC_PHI_SCALE: "10.0"
+  PFCC_DEVICE: "cpu"
+model:
+  predictor: ga_acp_cf_action
+  integration: pbrs
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "Queue calibration must be raw: the CF checkpoint's queue residual scale is 0 on most horizons, which would make the action comparison action-blind. Pilot seed 42 first; gate on completion>=80% and throughput>0 before comparing ATT/delay."

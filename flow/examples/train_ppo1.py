@@ -173,8 +173,8 @@ def setup_exps_rllib(flow_params,
     # config["num_sgd_iter"] = 10
     # config["lr"] = 1e-4
 
-    # 1×6
-    config["gamma"] = 0.999 #0.999
+    # 1×6 / general: allow the runner/config to set RL gamma explicitly.
+    config["gamma"] = float(os.getenv("RL_GAMMA", "0.999"))
     config["model"].update({"fcnet_hiddens": [64, 64, 64]})
     config["use_gae"] = True
     config["lambda"] = 0.97 #0.97
@@ -293,6 +293,14 @@ def train_rllib(submodule, flags):
             "PFCC=1 and USE_ITS=1 are mutually exclusive; PFCC wraps the "
             "plain CoTV env and uses its own frozen GA-ACP checkpoint."
         )
+    if use_pfcc:
+        rl_gamma = float(os.getenv("RL_GAMMA", "0.999"))
+        pfcc_gamma = float(os.getenv("PFCC_GAMMA", "0.999"))
+        if abs(rl_gamma - pfcc_gamma) > 1e-12:
+            raise RuntimeError(
+                f"PFCC_GAMMA={pfcc_gamma} must equal RL gamma={rl_gamma}; "
+                "PBRS invariance depends on using the same discount."
+            )
 
     # === 注册环境 + 自动注入 ITSPredictorWrapper ===
     create_env, gym_name = make_create_env(params=flow_params)
@@ -314,7 +322,31 @@ def train_rllib(submodule, flags):
                 history_len=int(os.getenv("PFCC_HISTORY", "24")),
                 frame_skip=int(os.getenv("PFCC_FRAME_SKIP", "2")),
                 min_green_steps=int(os.getenv("PFCC_MIN_GREEN", "10")),
+                max_green_steps=int(os.getenv("PFCC_MAX_GREEN", "30")),
+                lookahead_margin=float(os.getenv("PFCC_MARGIN", "0.0")),
+                queue_agg=os.getenv("PFCC_QUEUE_AGG", "max"),
+                potential_agg=os.getenv("PFCC_PHI_AGG", "mean"),
+                queue_calibration=os.getenv("PFCC_QUEUE_CALIB", "calibrated"),
                 phi_scale=float(os.getenv("PFCC_PHI_SCALE", "1.0")),
+                phi_mode=os.getenv("PFCC_PHI_MODE", "reference"),
+                phi_variable=os.getenv("PFCC_PHI_VARIABLE", "queue"),
+                phi_max_combos=int(os.getenv("PFCC_PHI_MAX_COMBOS", "64")),
+                risk_mask=os.getenv("PFCC_RISK_MASK", "0") == "1",
+                risk_calib=(os.getenv("PFCC_RISK_CALIB", "").strip()
+                            or None),
+                risk_threshold_quantile=float(
+                    os.getenv("PFCC_RISK_TAU", "0.6")
+                ),
+                risk_alpha=float(os.getenv("PFCC_RISK_ALPHA", "0.2")),
+                mpc=os.getenv("PFCC_MPC", "0") == "1",
+                mpc_margin=float(os.getenv("PFCC_MPC_MARGIN", "0.0")),
+                mpc_risk_lambda=float(
+                    os.getenv("PFCC_MPC_RISK_LAMBDA", "0.0")
+                ),
+                mpc_plan_every=int(os.getenv("PFCC_MPC_PLAN_EVERY", "6")),
+                mpc_switch_frames=os.getenv(
+                    "PFCC_MPC_SWITCH_FRAMES", "0,3,6,9"
+                ),
             )
             print(f"[PFCC] wrapped env {gym_name}; ckpt={ckpt}; "
                   f"lookahead={env_wrapped.lookahead}, pbrs={env_wrapped.pbrs}")
@@ -431,7 +463,7 @@ def train_rllib(submodule, flags):
     config["disable_env_checking"] = True
     num_gpus = config.get("num_gpus", 0)
     run_config = air.RunConfig(
-        name=scen_name,
+        name=os.getenv("RAY_EXPERIMENT_NAME", scen_name),
         stop={"training_iteration": int(flags.num_steps)},
         failure_config=air.FailureConfig(max_failures=0),
         checkpoint_config=air.CheckpointConfig(

@@ -1,0 +1,42 @@
+# E18: PBRS with queue-imbalance (range) potential, 1x1.
+# E17 showed mean-queue PBRS collapses the TL policy to "always hold" and
+# gridlocks the network.  Range = max(queue) - min(queue) penalises starvation;
+# the fitted model predicts switch reduces range, so the shaping should
+# preserve switching rather than freeze it.
+id: E18
+name: cotv_pbrs_range_1x1
+hypothesis: "An imbalance-aware PBRS potential avoids the hold collapse of mean-queue PBRS while retaining state-dependent shaping."
+scenario: CoTV_grid
+ray_name: CoTV_1x1grid
+seeds: [42, 43, 44]
+num_steps: 150
+workers: 15
+env_vars:
+  USE_ITS: "0"
+  PFCC: "1"
+  PFCC_CKPT: "checkpoints/ga_acp_1x1_phase_causal_s42_e80.pt"
+  PFCC_LOOKAHEAD: "0"
+  PFCC_PBRS: "1"
+  PFCC_GAMMA: "0.999"
+  PFCC_HISTORY: "24"
+  PFCC_FRAME_SKIP: "2"
+  PFCC_MIN_GREEN: "10"
+  PFCC_PHI_AGG: "range"
+  PFCC_PHI_SCALE: "10.0"
+  PFCC_DEVICE: "cpu"
+model:
+  predictor: ga_acp_phase_causal
+  integration: pbrs
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "Seeds 42-44 for 3-seed confirmation; seed42 pilot done (ATT 48.82/delay 7.91/TTC 30.55, completion 100%). Compare completion/throughput against E00 before any ATT/delay claim."

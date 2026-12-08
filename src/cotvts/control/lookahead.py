@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Optional, Sequence
 
+import os
+
 import numpy as np
 
 from ..predictors.quantile import median_index
@@ -20,6 +22,22 @@ from ..predictors.quantile import median_index
 class LookaheadConfig:
     risk_lambda: float = 0.5
     horizon_weights: Optional[Sequence[float]] = None
+    margin: float = 0.0
+    # How to pool queue channels (edges) into one score.  "mean" cancels
+    # opposite-direction queues; "max" targets the most starved approach and
+    # was the only aggregation whose per-sample action effect correlated
+    # positively with realised outcomes (r=+0.35 vs -0.15 for mean).
+    queue_agg: str = "mean"
+
+
+def _aggregate(x: np.ndarray, how: str) -> np.ndarray:
+    if how == "mean":
+        return x.mean(axis=-1)
+    if how == "max":
+        return x.max(axis=-1)
+    if how == "min":
+        return x.min(axis=-1)
+    raise ValueError(f"unknown queue_agg: {how}")
 
 
 def _weighted_horizon(x: np.ndarray,
@@ -51,7 +69,9 @@ def score_forecast(
     quantiles = np.asarray(quantiles, dtype=np.float32)
     idx = list(queue_indices)
     q_mean = mean[:, :, idx]  # [B,H,nq]
-    q_mean = _weighted_horizon(q_mean, cfg.horizon_weights).mean(axis=1)
+    q_mean = _aggregate(
+        _weighted_horizon(q_mean, cfg.horizon_weights), cfg.queue_agg
+    )
 
     levels = np.asarray(quantile_levels, dtype=np.float32)
     med = median_index(tuple(float(q) for q in levels))
@@ -62,7 +82,9 @@ def score_forecast(
     q_med = q[..., med]
     q_upper = q[..., upper_idx].mean(axis=-1)
     spread = np.maximum(q_upper - q_med, 0.0)
-    risk = _weighted_horizon(spread, cfg.horizon_weights).mean(axis=1)
+    risk = _aggregate(
+        _weighted_horizon(spread, cfg.horizon_weights), cfg.queue_agg
+    )
     return q_mean + float(cfg.risk_lambda) * risk
 
 
@@ -98,14 +120,28 @@ def select_tl_action(
     acts = np.zeros((len(cand), h, base.shape[0]), dtype=np.float32)
     acts[:, 0, :] = base[None, :]
     acts[:, 0, tl_index] = np.asarray(cand, dtype=np.float32)
-    # CAV acceleration is a continuous action; keep its current value for the
-    # horizon as a simple reference (TL switches after step 0 are hold).
+    # The counterfactual dataset fixes CAV acceleration at zero to isolate the
+    # TL intervention.  Querying the predictor with the policy's (nonzero)
+    # CAV acceleration is out of distribution and flips action rankings.
     if base.shape[0] > 0:
-        acts[:, 1:, -1] = base[-1]
+        acts[:, :, -1] = 0.0
     xs = np.repeat(x, len(cand), axis=0)
     mean, quant = predict_fn(xs, acts)
     scores = score_forecast(
         mean, quant, queue_indices, quantile_levels, config
     )
     best = int(np.argmin(scores))
+    # Hysteresis: do not override the policy unless the predicted improvement
+    # exceeds a margin.  Without this, tiny score differences cause constant
+    # hold/switch churn (the planner can otherwise freeze the signal).
+    cfg = config or LookaheadConfig()
+    base_val = int(round(float(base[tl_index]))) if base.size else 0
+    if os.getenv("PFCC_DEBUG") == "1":
+        print(f"[PFCC][margin] base_val={base_val} margin={cfg.margin} "
+              f"scores={np.round(scores, 5).tolist()} best={cand[best]}",
+              flush=True)
+    if base_val in cand and float(cfg.margin) > 0.0:
+        base_idx = cand.index(base_val)
+        if scores[best] + float(cfg.margin) >= scores[base_idx]:
+            best = base_idx
     return cand[best], float(scores[best]), scores

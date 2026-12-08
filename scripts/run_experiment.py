@@ -101,8 +101,13 @@ def _seed_info(seed: int) -> dict:
     return info
 
 
-def _find_newest_progress(start_ts: float) -> Path | None:
+def _find_newest_progress(start_ts: float,
+                          ray_name: str | None = None) -> Path | None:
     root = Path.home() / "ray_results"
+    if ray_name:
+        scoped = root / str(ray_name)
+        if scoped.exists():
+            root = scoped
     if not root.exists():
         return None
     candidates = []
@@ -115,6 +120,46 @@ def _find_newest_progress(start_ts: float) -> Path | None:
     if not candidates:
         return None
     return max(candidates, key=lambda p: p.stat().st_mtime)
+
+
+def _sha256_path(path: Path) -> str:
+    h = hashlib.sha256()
+    if path.is_file():
+        h.update(path.read_bytes())
+        return h.hexdigest()
+    for p in sorted(path.rglob("*")):
+        if p.is_file():
+            h.update(str(p.relative_to(path)).encode("utf-8"))
+            h.update(p.read_bytes())
+    return h.hexdigest()
+
+
+def _archive_checkpoint(progress: Path, run_dir: Path) -> dict | None:
+    """Copy the final Ray checkpoint into a stable run directory."""
+    trial = progress.parent
+    cks = []
+    for p in trial.glob("checkpoint_*"):
+        try:
+            idx = int(p.name.split("_")[-1])
+        except ValueError:
+            continue
+        cks.append((idx, p))
+    if not cks:
+        return None
+    src = max(cks, key=lambda x: x[0])[1]
+    dest = run_dir / "checkpoint"
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(src, dest)
+    try:
+        rel_path = str(dest.relative_to(ROOT))
+    except ValueError:
+        rel_path = str(dest)
+    return {
+        "path": rel_path,
+        "source": str(src),
+        "sha256": _sha256_path(dest),
+    }
 
 
 def _read_progress_tail(path: Path, tail_n: int = 5):
@@ -202,6 +247,7 @@ def _write_progress_tail(path: Path, rows: list, header: list) -> None:
 
 
 def _append_registry(entry: dict) -> None:
+    """Insert or replace a registry entry keyed by run_id (atomic write)."""
     path = ROOT / "experiments" / "registry.yaml"
     data = []
     if path.exists():
@@ -211,15 +257,28 @@ def _append_registry(entry: dict) -> None:
                 data = loaded
         except Exception:
             data = []
+    run_id = entry.get("run_id")
+    data = [e for e in data if e.get("run_id") != run_id]
     data.append(entry)
-    path.write_text(
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(
         yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )
+    tmp.replace(path)
 
 
 def _sanitize(s: str) -> str:
     return "".join(c if (c.isalnum() or c in "-_") else "-" for c in s)[:48]
+
+
+def _unique_run_id(base: str, run_root: Path) -> str:
+    candidate = base
+    i = 2
+    while (run_root / candidate).exists():
+        candidate = f"{base}-r{i}"
+        i += 1
+    return candidate
 
 
 def main() -> int:
@@ -249,9 +308,11 @@ def main() -> int:
     model_cfg = cfg.get("model", {}) or {}
     method = _sanitize(str(model_cfg.get("integration", "base")))
     h_used = str((cfg.get("env_vars", {}) or {}).get("ITS_H_USED", "na"))
-    ts = datetime.now().strftime("%Y%m%d-%H%M")
-    run_id = f"{exp_id}__{scenario}__{method}__h{h_used}__s{seed}__{ts}"
-    run_dir = ROOT / "artifacts" / "runs" / run_id
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    base_run_id = f"{exp_id}__{scenario}__{method}__h{h_used}__s{seed}__{ts}"
+    run_root = ROOT / "artifacts" / "runs"
+    run_id = _unique_run_id(base_run_id, run_root)
+    run_dir = run_root / run_id
 
     env = os.environ.copy()
     # Keep BLAS/OpenMP single-threaded per worker: 15 Ray workers + PyCharm on
@@ -269,6 +330,13 @@ def main() -> int:
     env["PYTHONHASHSEED"] = str(seed)
     env["SEED"] = str(seed)
     env["SUMO_SEED"] = str(seed * 1000)
+    # Unique Ray experiment directory so sequential runs cannot inherit the
+    # previous seed's progress.csv/checkpoint.
+    env["RAY_EXPERIMENT_NAME"] = run_id
+    # The RL block used to be decorative; pass gamma through so PBRS and PPO
+    # cannot silently use different discounts.
+    rl_cfg = cfg.get("rl", {}) or {}
+    env["RL_GAMMA"] = str(float(rl_cfg.get("gamma", 0.999)))
     env.setdefault("CUBLAS_WORKSPACE_CONFIG", ":16:8")
 
     cmd = [
@@ -329,7 +397,8 @@ def main() -> int:
     duration_min = round((time.time() - start_ts) / 60.0, 2)
 
     metrics = {}
-    progress = _find_newest_progress(start_ts)
+    checkpoint_info = None
+    progress = _find_newest_progress(start_ts, ray_name=run_id)
     if progress is not None:
         ray_dir = run_dir / "ray"
         ray_dir.mkdir(parents=True, exist_ok=True)
@@ -343,6 +412,10 @@ def main() -> int:
         if params.exists():
             shutil.copy2(params, ray_dir / "params.json")
         metrics["progress_source"] = str(progress)
+        try:
+            checkpoint_info = _archive_checkpoint(progress, run_dir)
+        except Exception as exc:
+            print(f"[runner][WARN] checkpoint archive failed: {exc}")
     else:
         if status == "finished":
             status = "finished_no_ray"
@@ -356,6 +429,7 @@ def main() -> int:
         "ray_name": ray_name,
         "seed": seed,
         "num_steps": num_steps,
+        "smoke": bool(int(num_steps) <= 1),
         "config": str(cfg_path.relative_to(ROOT)) if cfg_path.is_relative_to(ROOT) else str(cfg_path),
         "config_sha256": config_hash,
         "git": git_start,
@@ -363,6 +437,7 @@ def main() -> int:
         "finished": finished_iso,
         "duration_min": duration_min,
         "metrics": metrics,
+        "checkpoint": checkpoint_info,
         "artifacts": str(run_dir.relative_to(ROOT)),
         "notes": cfg.get("notes", ""),
     }
@@ -378,6 +453,7 @@ def main() -> int:
         "scenario": scenario,
         "method": method,
         "seed": seed,
+        "smoke": bool(int(num_steps) <= 1),
         "git_sha": summary["git"]["sha"],
         "git_branch": summary["git"]["branch"],
         "dirty": summary["git"]["dirty"],
@@ -388,6 +464,7 @@ def main() -> int:
         "duration_min": duration_min,
         "artifacts": summary["artifacts"],
         "metrics": metrics,
+        "checkpoint": checkpoint_info,
         "eval_protocol": "pending-independent-eval",
         "conclusion": "",
         "tags": [method, scenario],
@@ -397,7 +474,9 @@ def main() -> int:
     print(f"[done] status={status} duration={duration_min}min")
     print(f"       summary : {run_dir / 'summary.json'}")
     print(f"       registry: experiments/registry.yaml")
-    return 0 if status in ("finished", "finished_no_ray") else 1
+    if status == "finished_no_ray":
+        print("[runner][WARN] no Ray progress/checkpoint found; treating as failure")
+    return 0 if status == "finished" else 1
 
 
 if __name__ == "__main__":

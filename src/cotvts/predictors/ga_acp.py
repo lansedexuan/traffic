@@ -46,6 +46,7 @@ class GAACPConfig:
     quantiles: Sequence[float] = DEFAULT_QUANTILES
     use_graph: bool = True
     use_action: bool = True
+    causal_action: bool = True
     residual: bool = False
 
     def __post_init__(self):
@@ -57,6 +58,15 @@ class GAACPConfig:
             )
         if self.d_model % self.n_heads != 0:
             raise ValueError("d_model must be divisible by n_heads")
+
+
+def config_from_payload(payload: dict) -> GAACPConfig:
+    """Build a config and infer legacy checkpoints without the causal GRU."""
+    cfg = dict(payload["config"])
+    state = payload.get("state_dict", {})
+    if "action_seq.weight_ih_l0" not in state:
+        cfg["causal_action"] = False
+    return GAACPConfig(**cfg)
 
 
 class GAACP(nn.Module):
@@ -87,6 +97,13 @@ class GAACP(nn.Module):
         if c.use_action:
             self.act_encoder = ActionEncoder(c.n_actions, c.d_model, c.dropout)
             self.queries = HorizonActionQueries(c.horizon, c.d_model)
+            # A causal action encoder lets horizon h see actions 0..h.  Without
+            # it each query only sees its own action, so a switch at t cannot
+            # affect predictions at t+1..t+H (the central PFCC use case).
+            self.action_seq = (
+                nn.GRU(c.d_model, c.d_model, batch_first=True)
+                if c.causal_action else None
+            )
         else:
             self.static_queries = nn.Parameter(
                 torch.zeros(1, c.horizon, c.d_model)
@@ -142,6 +159,8 @@ class GAACP(nn.Module):
                     f"actions horizon {actions.shape[1]} != {c.horizon}"
                 )
             act_emb = self.act_encoder(actions)
+            if self.action_seq is not None:
+                act_emb = self.action_seq(act_emb)[0]
             queries = self.queries(act_emb)
         else:
             queries = self.static_queries.expand(b, -1, -1)
@@ -170,7 +189,7 @@ class GAACP(nn.Module):
     @classmethod
     def load(cls, path: str, map_location="cpu") -> "GAACP":
         payload = torch.load(path, map_location=map_location, weights_only=False)
-        model = cls(GAACPConfig(**payload["config"]))
+        model = cls(config_from_payload(payload))
         model.load_state_dict(payload["state_dict"], strict=True)
         return model
 

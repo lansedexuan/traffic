@@ -1,0 +1,38 @@
+# D2 control: PBRS with zero forecast (no prediction information).
+id: E13
+name: cotv_pfcc_pbrs_zero_1x1
+hypothesis: "If PBRS gains are prediction-driven, zero forecast should remove them."
+scenario: CoTV_grid
+ray_name: CoTV_1x1grid
+seeds: [42]
+num_steps: 150
+workers: 15
+env_vars:
+  USE_ITS: "0"
+  PFCC: "1"
+  PFCC_CKPT: "checkpoints/ga_acp_1x1_resid_cal_s42_e60.pt"
+  PFCC_LOOKAHEAD: "0"
+  PFCC_PBRS: "1"
+  PFCC_PRED_MODE: "zero"
+  PFCC_GAMMA: "0.999"
+  PFCC_HISTORY: "24"
+  PFCC_FRAME_SKIP: "2"
+  PFCC_MIN_GREEN: "10"
+  PFCC_PHI_SCALE: "10.0"
+  PFCC_DEVICE: "cpu"
+model:
+  predictor: ga_acp
+  integration: pbrs
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "D2 pilot, seed42; compare against real E05."

@@ -22,6 +22,12 @@ shift
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# Read-only disk check: warn, never auto-clean. Cleanup requires a human to
+# review a scan manifest and run apply/purge manually (docs/16).
+python scripts/disk_guard.py --path "$ROOT" || {
+  echo "WARNING: low disk. Training will continue; cleanup is NOT automatic."
+}
+
 mkdir -p artifacts/launcher
 TS="$(date +%Y%m%d-%H%M%S)"
 LOG="artifacts/launcher/$(basename "$CONFIG" .yaml)_batch_${TS}.log"

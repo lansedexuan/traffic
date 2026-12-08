@@ -9,16 +9,25 @@ Dataset npz fields (produced by the collector):
 from __future__ import annotations
 
 import json
-import math
 from dataclasses import asdict
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional, Sequence, Tuple
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
-from .ga_acp import GAACP, GAACPConfig
+from .ga_acp import GAACP, GAACPConfig, config_from_payload
+from .metrics import (
+    interval_score as _interval_score,
+    mae as _mae,
+    mpiw as _mpiw,
+    picp as _picp,
+    pinball_by_level as _pinball_by_level,
+    rmse as _rmse,
+    skill_score as _skill,
+    smape as _smape,
+)
 from .quantile import pinball_loss
 
 DEFAULT_N_ACTIONS = 7  # 6 TL phase flags + mean CAV acceleration
@@ -61,7 +70,9 @@ def _variable_indices(C: int, c_per_agent: Optional[int]):
     """
     if c_per_agent and c_per_agent >= 4 and C % c_per_agent == 0:
         n_tl = C // c_per_agent
-        n_edges = c_per_agent // 4
+        # Optional phase feature is appended after 4*n_edges channels.
+        n_edges = (c_per_agent - 1) // 4 if c_per_agent % 4 == 1 else c_per_agent // 4
+        n_edges = max(1, n_edges)
         return [
             [a * c_per_agent + e * 4 + v
              for a in range(n_tl) for e in range(n_edges)]
@@ -109,33 +120,43 @@ def _metrics(
     pred: np.ndarray, target: np.ndarray, last_hist: np.ndarray,
     c_per_agent: Optional[int] = None,
     quantiles: Optional[np.ndarray] = None,
+    quantile_levels: Optional[Sequence[float]] = None,
 ) -> dict:
     """Per-horizon and per-variable metrics in original scale.
 
     pred/target: [N,H,C]; last_hist: [N,C];
     quantiles: optional [N,H,C,Q] (sorted) in original scale.
+    Definitions follow ``docs/15_PREDICTION_METRICS.md``.
     """
     n, h, c = target.shape
+    levels = tuple(float(v) for v in (
+        quantile_levels if quantile_levels is not None else (0.1, 0.5, 0.9)
+    ))
     per_h = []
     for hh in range(h):
         yt = target[:, hh, :]
         yp = pred[:, hh, :]
-        mae = float(np.mean(np.abs(yp - yt)))
-        mae_p = float(np.mean(np.abs(last_hist - yt)))
-        skill = 1.0 - mae / (mae_p + 1e-12)
-        rmse = float(math.sqrt(np.mean((yp - yt) ** 2)))
-        smape = float(
-            np.mean(2 * np.abs(yp - yt) / (np.abs(yt) + np.abs(yp) + 1e-6)) * 100
+        rec = dict(
+            horizon=hh + 1,
+            mae=_mae(yt, yp),
+            rmse=_rmse(yt, yp),
+            smape=_smape(yt, yp),
+            persistence_mae=_mae(yt, last_hist),
+            skill=_skill(yt, yp, last_hist),
         )
-        rec = dict(horizon=hh + 1, mae=mae, rmse=rmse,
-                   smape=smape, persistence_mae=mae_p, skill=skill)
         if quantiles is not None:
             q = quantiles[:, hh, :, :]
             lo = q[..., 0]
             hi = q[..., -1]
-            rec["coverage"] = float(np.mean((target[:, hh, :] >= lo)
-                                            & (target[:, hh, :] <= hi)))
-            rec["interval_width"] = float(np.mean(hi - lo))
+            rec["coverage"] = _picp(yt, lo, hi)
+            rec["interval_width"] = _mpiw(lo, hi)
+            rec["interval_score"] = _interval_score(
+                yt, lo, hi, alpha=2.0 * levels[0]
+            )
+            rec["pinball"] = _pinball_by_level(yt, q, levels)
+            rec["pinball_mean"] = float(
+                np.mean(list(rec["pinball"].values()))
+            )
         per_h.append(rec)
     # per-variable (pooled over horizons), using the collector channel layout
     per_v = []
@@ -145,16 +166,33 @@ def _metrics(
             continue
         yt = target[:, :, idx]
         yp = pred[:, :, idx]
-        per_v.append(dict(variable=name,
-                          mae=float(np.mean(np.abs(yp - yt))),
-                          rmse=float(math.sqrt(np.mean((yp - yt) ** 2)))))
-    out = dict(per_horizon=per_h, per_variable=per_v,
-               overall_mae=float(np.mean(np.abs(pred - target))))
+        base = last_hist[:, idx]
+        base_rep = np.repeat(base[:, None, :], h, axis=1)
+        per_v.append(dict(
+            variable=name,
+            mae=_mae(yt, yp),
+            rmse=_rmse(yt, yp),
+            persistence_mae=_mae(yt, base_rep),
+            skill=_skill(yt, yp, base_rep),
+        ))
+    base_all = np.repeat(last_hist[:, None, :], h, axis=1)
+    out = dict(
+        per_horizon=per_h,
+        per_variable=per_v,
+        overall_mae=_mae(pred, target),
+        overall_persistence_mae=_mae(target, base_all),
+        overall_skill=_skill(target, pred, base_all),
+    )
     if quantiles is not None:
         lo = quantiles[..., 0]
         hi = quantiles[..., -1]
-        out["coverage"] = float(np.mean((target >= lo) & (target <= hi)))
-        out["interval_width"] = float(np.mean(hi - lo))
+        out["coverage"] = _picp(target, lo, hi)
+        out["interval_width"] = _mpiw(lo, hi)
+        out["interval_score"] = _interval_score(
+            target, lo, hi, alpha=2.0 * levels[0]
+        )
+        out["pinball"] = _pinball_by_level(target, quantiles, levels)
+        out["pinball_mean"] = float(np.mean(list(out["pinball"].values())))
     return out
 
 
@@ -361,7 +399,7 @@ def evaluate_ga_acp(
     N, L, C = X.shape
     H = Y.shape[1]
     payload = torch.load(ckpt_path, map_location=device, weights_only=False)
-    cfg = GAACPConfig(**payload["config"])
+    cfg = config_from_payload(payload)
     model = GAACP(cfg).to(device)
     model.load_state_dict(payload["state_dict"], strict=True)
     model.eval()
@@ -400,7 +438,10 @@ def evaluate_ga_acp(
             pred, base, np.asarray(scale, dtype=np.float32),
             C, meta.get("C_per_agent"),
         )
-    m = _metrics(pred, Y, base, meta.get("C_per_agent"), quantiles=quantiles)
+    m = _metrics(
+        pred, Y, base, meta.get("C_per_agent"), quantiles=quantiles,
+        quantile_levels=cfg.quantiles,
+    )
     m["n"] = int(N)
     m["split"] = split
     return m

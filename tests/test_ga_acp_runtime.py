@@ -45,3 +45,29 @@ def test_runtime_predict_and_potential(tmp_path):
     assert set(vec[:2].tolist()) <= {0.0, 1.0}
     assert vec[2] == A[0, 0, 2]
     assert np.isfinite(ctrl.potential(X[0], vec))
+
+    # residual_scale=0 must collapse predictions to persistence, proving the
+    # runtime applies the same calibration as offline evaluation.
+    rt.residual_scale = np.zeros((H, 4), dtype=np.float32)
+    mean0, quant0 = rt.predict(X[:4], A[:4])
+    base = X[:4, -1, :]
+    assert np.allclose(mean0, base[:, None, :], atol=1e-6)
+    assert np.allclose(quant0, base[:, None, :, None], atol=1e-6)
+
+    # queue aggregation: 2 TL * 2 edges -> per-TL mean/max/range
+    qmean = np.zeros((1, 1, C), dtype=np.float32)
+    qmean[0, 0, rt.queue_indices()] = [0.0, 2.0, 4.0, 6.0]
+    assert np.allclose(rt._queue_series(qmean, "mean")[0, 0], [1.0, 5.0])
+    assert np.allclose(rt._queue_series(qmean, "max")[0, 0], [2.0, 6.0])
+    assert np.allclose(rt._queue_series(qmean, "range")[0, 0], [2.0, 2.0])
+
+    # raw queue calibration keeps queue channels unshrunk while other
+    # variables still shrink to persistence.
+    vals = np.zeros((1, H, C), dtype=np.float32)
+    base1 = np.ones((1, C), dtype=np.float32)
+    rt.calibrate_queue = False
+    out = rt._apply_residual_scale(vals, base1)
+    qidx = rt.queue_indices()
+    assert np.allclose(out[0, :, qidx], 0.0)
+    other = [i for i in range(C) if i not in set(qidx)]
+    assert np.allclose(out[0, :, other], 1.0)

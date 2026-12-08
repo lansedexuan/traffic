@@ -10,6 +10,8 @@ Env vars consumed by ``train_ppo1.py``:
   PFCC_GAMMA=0.999
   PFCC_RISK_LAMBDA=0.5
   PFCC_HISTORY=24
+  PFCC_PHI_MODE=reference|cf_action_value
+  PFCC_PHI_MAX_COMBOS=64
 """
 from __future__ import annotations
 
@@ -22,8 +24,11 @@ from ray.rllib.env import MultiAgentEnv
 
 from .features import build_tl_edge_map, get_real_features, resolve_tl_ids
 from .ga_acp_runtime import GAACPRuntime
+from .mpc import MPCConfig, MPCPlanner
 from .pbrs import PBRSState
 from .pfcc import PFCCConfig, PFCCController
+from .predictor_modes import PredictorModeRuntime
+from .risk import RiskMask, RiskMaskConfig
 
 
 def _unpack_step(ret):
@@ -48,7 +53,24 @@ class PFCCWrapper(MultiAgentEnv):
         history_len: int = 24,
         frame_skip: int = 2,
         min_green_steps: int = 10,
+        max_green_steps: int = 30,
+        lookahead_margin: float = 0.0,
+        queue_agg: str = "max",
+        potential_agg: str = "mean",
+        queue_calibration: str = "calibrated",
         phi_scale: float = 1.0,
+        phi_mode: str = "reference",
+        phi_variable: str = "queue",
+        phi_max_combos: int = 64,
+        risk_mask: bool = False,
+        risk_calib: Optional[str] = None,
+        risk_threshold_quantile: float = 0.6,
+        risk_alpha: float = 0.2,
+        mpc: bool = False,
+        mpc_margin: float = 0.0,
+        mpc_risk_lambda: float = 0.0,
+        mpc_plan_every: int = 6,
+        mpc_switch_frames: str = "0,3,6,9",
     ):
         object.__setattr__(self, "env", env)
         super().__init__()
@@ -57,26 +79,106 @@ class PFCCWrapper(MultiAgentEnv):
             if not ckpt_path:
                 raise ValueError("PFCCWrapper needs ckpt_path/PFCC_CKPT")
             runtime = GAACPRuntime(
-                ckpt_path, device=os.getenv("PFCC_DEVICE") or None
+                ckpt_path,
+                device=os.getenv("PFCC_DEVICE") or None,
+                calibrate_queue=(str(queue_calibration).lower() != "raw"),
             )
+        pred_mode = os.getenv("PFCC_PRED_MODE", "real").strip().lower()
+        if pred_mode != "real":
+            runtime = PredictorModeRuntime(runtime, mode=pred_mode)
         self.runtime = runtime
         self.controller = PFCCController(
             runtime, PFCCConfig(
                 risk_lambda=float(risk_lambda), gamma=float(gamma),
+                lookahead_margin=float(lookahead_margin),
+                queue_agg=str(queue_agg),
+                potential_agg=str(potential_agg),
             )
         )
         self.lookahead = bool(lookahead)
         self.pbrs = bool(pbrs)
+        self.risk_mask = bool(risk_mask)
+        if self.risk_mask and self.lookahead:
+            raise ValueError(
+                "PFCC_RISK_MASK=1 cannot be combined with PFCC_LOOKAHEAD=1; "
+                "run the mask-only ablation"
+            )
+        self.risk = None
+        if self.risk_mask:
+            if not risk_calib:
+                raise ValueError(
+                    "PFCC_RISK_MASK=1 requires PFCC_RISK_CALIB=<train npz>"
+                )
+            self.risk = RiskMask.from_npz(
+                self.runtime, str(risk_calib),
+                RiskMaskConfig(
+                    alpha=float(risk_alpha),
+                    threshold_quantile=float(risk_threshold_quantile),
+                    max_green_steps=int(max_green_steps),
+                ),
+            )
+        self.mpc = None
+        if mpc:
+            if self.lookahead or self.risk_mask:
+                raise ValueError(
+                    "PFCC_MPC=1 is exclusive with LOOKAHEAD/RISK_MASK"
+                )
+            frames = tuple(
+                int(x) for x in str(mpc_switch_frames).split(",") if
+                str(x).strip()
+            )
+            self.mpc = MPCPlanner(
+                self.runtime,
+                MPCConfig(
+                    horizon=int(self.runtime.config.horizon),
+                    switch_frames=frames,
+                    plan_every=max(1, int(mpc_plan_every)),
+                    margin=float(mpc_margin),
+                    risk_lambda=float(mpc_risk_lambda),
+                ),
+            )
+        self.phi_mode = str(phi_mode).strip().lower()
+        if self.phi_mode not in {"reference", "cf_action_value"}:
+            raise ValueError(f"unknown PFCC_PHI_MODE={phi_mode}")
+        self.phi_variable = str(phi_variable).strip().lower()
+        if self.phi_variable not in {"queue", "speed", "density"}:
+            raise ValueError(f"unknown PFCC_PHI_VARIABLE={phi_variable}")
+        self.phi_max_combos = max(2, int(phi_max_combos))
+        if os.getenv("PFCC_DEBUG") == "1":
+            print(f"[PFCCWrapper] lookahead={self.lookahead} pbrs={self.pbrs} "
+                  f"queue_agg={queue_agg} potential_agg={potential_agg} "
+                  f"phi_scale={phi_scale} phi_mode={self.phi_mode} "
+                  f"phi_var={self.phi_variable} "
+                  f"env_phi={os.getenv('PFCC_PHI_AGG')} "
+                  f"env_ckpt={os.getenv('PFCC_CKPT')}", flush=True)
         self.gamma = float(gamma)
         self.history_len = int(history_len)
         self.frame_skip = max(1, int(frame_skip))
         self.min_green_steps = max(0, int(min_green_steps))
+        self.max_green_steps = max(self.min_green_steps, int(max_green_steps))
         self.phi_scale = float(phi_scale)
         self._step_count = 0
         self._last_switch: dict = {}
         self._aids: list[str] = []
         self._hist: dict = {}
         self._pbrs: list[PBRSState] = []
+        self._stats = {
+            "decisions": 0,
+            "overrides": 0,
+            "switch_overrides": 0,
+            "policy_switches": 0,
+            "add_switch": 0,
+            "block_switch": 0,
+            "min_green_blocked": 0,
+            "max_green_forced": 0,
+            "risk_blocked": 0,
+            "risk_forced": 0,
+            "risk_mean": 0.0,
+            "mpc_plans": 0,
+            "mpc_switches": 0,
+            "mpc_holds": 0,
+            "mpc_forced": 0,
+        }
         self._edge_map: dict = {}
         self._num_local_edges = 0
         self._c_per_agent = int(runtime.config.c_per_tl)
@@ -115,13 +217,31 @@ class PFCCWrapper(MultiAgentEnv):
             for i, aid in enumerate(self._aids)
         }
         self._pbrs = [PBRSState(self.gamma) for _ in self._aids]
+        self._mpc_pending = {aid: None for aid in self._aids}
+        self._mpc_last_plan = -10**9
+        self._stats = {
+            "decisions": 0,
+            "overrides": 0,
+            "switch_overrides": 0,
+            "policy_switches": 0,
+            "add_switch": 0,
+            "block_switch": 0,
+            "min_green_blocked": 0,
+            "max_green_forced": 0,
+            "risk_blocked": 0,
+            "risk_forced": 0,
+            "risk_mean": 0.0,
+            "mpc_plans": 0,
+            "mpc_switches": 0,
+            "mpc_holds": 0,
+            "mpc_forced": 0,
+        }
         self._step_count = 0
         self._last_switch = {
             aid: -self.min_green_steps for aid in self._aids
         }
         self._phi_prev = (
-            self._potentials(self._history_matrix(), self._reference_action())
-            if self.pbrs else None
+            self._potentials(self._history_matrix()) if self.pbrs else None
         )
 
     def _features(self) -> np.ndarray:
@@ -179,12 +299,61 @@ class PFCCWrapper(MultiAgentEnv):
         # State-only reference: hold every TL phase, zero CAV acceleration.
         return np.zeros(self.runtime.config.n_actions, dtype=np.float32)
 
-    def _potentials(self, hist: np.ndarray, action: np.ndarray) -> np.ndarray:
+    def _candidate_actions(self) -> np.ndarray:
+        """Candidate TL action vectors for the state-only CF potential.
+
+        Enumerates all joint hold/switch combinations while the CAV dimension
+        stays at zero.  If the joint space exceeds ``phi_max_combos`` (e.g.
+        Dublin's 10 TLs), fall back to coordinate-wise counterfactuals: one
+        hold and one switch variant per TL, with the other TLs held.
+        """
+        n_tl = len(self._aids)
+        n_act = int(self.runtime.config.n_actions)
+        total = 1 << n_tl
+        if total <= self.phi_max_combos:
+            idx = np.arange(total, dtype=np.int64)[:, None]
+            bits = (idx >> np.arange(n_tl, dtype=np.int64)[None, :]) & 1
+        else:
+            bits = np.zeros((2 * n_tl, n_tl), dtype=np.int64)
+            ii = np.arange(n_tl)
+            bits[2 * ii + 1, ii] = 1
+        vec = np.zeros((bits.shape[0], n_act), dtype=np.float32)
+        vec[:, :n_tl] = bits.astype(np.float32)
+        return vec
+
+    def _potentials(self, hist: np.ndarray,
+                    action: Optional[np.ndarray] = None) -> np.ndarray:
+        agg = self.controller.config.potential_agg
+        if self.phi_mode == "cf_action_value":
+            # Phi_i(s) = max_a -queue_i(s, a) = -min_a queue_i(s, a).
+            # The candidate set is fixed, so Phi depends on state only and the
+            # PBRS policy-invariance guarantee is preserved.
+            cand = self._candidate_actions()
+            b = cand.shape[0]
+            x = np.repeat(
+                np.asarray(hist, dtype=np.float32)[None], b, axis=0
+            )
+            # Counterfactual protocol: intervene at the current step, then
+            # hold.  Repeating "switch" over the horizon is physically wrong
+            # and out of distribution for the paired CF data.
+            actions = np.zeros(
+                (b, self.runtime.config.horizon,
+                 self.runtime.config.n_actions),
+                dtype=np.float32,
+            )
+            actions[:, 0, :] = cand
+            per_tl = self.runtime.congestion_potential_per_tl(
+                x, actions, queue_agg=agg, variable=self.phi_variable
+            )
+            return (self.phi_scale * per_tl.max(axis=0)).astype(np.float32)
+        if action is None:
+            action = self._reference_action()
         actions = np.repeat(
             action[None, None, :], self.runtime.config.horizon, axis=1
         )
         return self.phi_scale * self.runtime.congestion_potential_per_tl(
-            hist[None], actions
+            hist[None], actions, queue_agg=agg,
+            variable=self.phi_variable,
         )[0]
 
     def reset(self, **kwargs):
@@ -193,27 +362,135 @@ class PFCCWrapper(MultiAgentEnv):
         self._init_state(obs)
         return ret
 
+    def get_stats(self) -> dict:
+        """Return lookahead counters for the current episode."""
+        return dict(self._stats)
+
     def step(self, action_dict):
         action_dict = dict(action_dict)
         hist = self._history_matrix()
         base_vec = self._action_vector(action_dict)
+        if os.getenv("PFCC_DEBUG") == "1" and self._step_count < 20:
+            print(f"[PFCC][debug] step={self._step_count} "
+                  f"base_vec={base_vec.tolist()} action_dict={action_dict} "
+                  f"direction={getattr(self.env, 'direction', None)} "
+                  f"yellow={getattr(self.env, 'currently_yellow', None)}")
 
-        # Make planner decisions on the same 2 s frame grid as the training
-        # data; otherwise the policy is overridden every 1 s.
-        act_update = ((self._step_count + 1) % self.frame_skip == 0)
-        if self.lookahead and act_update:
-            vec = self.controller.select_signal_actions(
-                hist, base_vec, n_tl=len(self._aids)
-            )
+        if self.mpc is not None:
+            plan_frame = self._step_count // max(1, self.frame_skip)
+            if (plan_frame - self._mpc_last_plan
+                    >= self.mpc.config.plan_every):
+                frames = self.mpc.plan_all(hist, len(self._aids))
+                h = int(self.runtime.config.horizon)
+                for aid, k in zip(self._aids, frames):
+                    self._mpc_pending[aid] = (
+                        None if int(k) >= h
+                        else int(k) * self.frame_skip
+                    )
+                self._mpc_last_plan = plan_frame
+                self._stats["mpc_plans"] += 1
             for i, aid in enumerate(self._aids):
-                chosen = int(round(float(vec[i])))
-                if chosen == 1 and not self._switch_allowed(aid, i):
+                pending = self._mpc_pending.get(aid)
+                chosen = 0
+                if pending is not None:
+                    if pending <= 0:
+                        chosen = 1
+                        self._mpc_pending[aid] = None
+                        self._stats["mpc_switches"] += 1
+                    else:
+                        self._mpc_pending[aid] = pending - 1
+                        self._stats["mpc_holds"] += 1
+                allowed = self._switch_allowed(aid, i)
+                if chosen == 1 and not allowed:
                     chosen = 0
+                    self._mpc_pending[aid] = 0  # retry next env step
+                if (chosen == 0 and allowed
+                        and (self._step_count
+                             - self._last_switch.get(aid, -10**9)
+                             >= self.max_green_steps)):
+                    chosen = 1
+                    self._mpc_pending[aid] = None
+                    self._stats["mpc_forced"] += 1
                 if chosen == 1:
                     self._last_switch[aid] = self._step_count
                 action_dict[aid] = chosen
 
-        ref = self._reference_action()
+        if self.risk_mask and self.risk is not None:
+            # Mask only changes the TL switch decision; CAV actions and the
+            # observation layout are untouched.
+            risk = self.risk.risk_upper(self.runtime, hist)
+            self._stats["risk_mean"] = (
+                self._stats["risk_mean"] * self._step_count
+                + float(np.mean(risk))
+            ) / (self._step_count + 1)
+            for i, aid in enumerate(self._aids):
+                base_choice = int(round(float(base_vec[i])))
+                chosen = base_choice
+                allowed = self._switch_allowed(aid, i)
+                if (base_choice == 1 and allowed
+                        and self.risk.should_block_switch(i,
+                                                          float(risk[i]))):
+                    chosen = 0
+                    self._stats["risk_blocked"] += 1
+                elif (base_choice == 0 and allowed
+                      and (self._step_count
+                           - self._last_switch.get(aid, -10**9)
+                           >= self.max_green_steps)):
+                    # Liveness fallback: never hold beyond max green.
+                    chosen = 1
+                    self._stats["risk_forced"] += 1
+                if chosen == 1:
+                    self._last_switch[aid] = self._step_count
+                action_dict[aid] = chosen
+
+        # Make planner decisions on the same 2 s frame grid as the training
+        # data; otherwise the policy is overridden every 1 s.
+        act_update = ((self._step_count + 1) % self.frame_skip == 0)
+        if self.lookahead:
+            if act_update:
+                vec = self.controller.select_signal_actions(
+                    hist, base_vec, n_tl=len(self._aids)
+                )
+                for i, aid in enumerate(self._aids):
+                    base_choice = int(round(float(base_vec[i])))
+                    chosen = int(round(float(vec[i])))
+                    self._stats["decisions"] += 1
+                    if base_choice == 1:
+                        self._stats["policy_switches"] += 1
+                    if chosen == 1:
+                        self._stats["switch_overrides"] += 1
+                        if not self._switch_allowed(aid, i):
+                            self._stats["min_green_blocked"] += 1
+                            chosen = 0
+                    if chosen == 1:
+                        self._last_switch[aid] = self._step_count
+                    # A planner that always prefers "hold" would freeze the
+                    # signal.  Enforce a maximum green and fall back to the
+                    # policy's switch request (or switch) when it expires.
+                    if (chosen == 0
+                            and self.max_green_steps > 0
+                            and (self._step_count
+                                 - self._last_switch.get(aid, -10**9)
+                                 >= self.max_green_steps)
+                            and self._switch_allowed(aid, i)):
+                        chosen = 1
+                        self._stats["max_green_forced"] += 1
+                        self._last_switch[aid] = self._step_count
+                    if chosen != base_choice:
+                        self._stats["overrides"] += 1
+                        if chosen == 1:
+                            self._stats["add_switch"] += 1
+                        else:
+                            self._stats["block_switch"] += 1
+                    action_dict[aid] = chosen
+            else:
+                # Between planner decisions keep the policy's action.  CoTV's
+                # policy requests a switch almost every second; forcing hold
+                # on off-frames halves the effective switching rate and
+                # changes the state distribution the planner was trained on.
+                # Min-green is enforced when the planner itself chooses.
+                pass
+
         phi_before = self._phi_prev
 
         ret = self.env.step(action_dict)
@@ -230,7 +507,7 @@ class PFCCWrapper(MultiAgentEnv):
 
         if self.pbrs and update_frame:
             hist_next = self._history_matrix()
-            phi_after = self._potentials(hist_next, ref)
+            phi_after = self._potentials(hist_next)
             self._phi_prev = phi_after
             if os.getenv("PFCC_DEBUG") == "1" and self._step_count < 8:
                 with open("/tmp/pfcc_debug.txt", "a") as f:
@@ -239,10 +516,22 @@ class PFCCWrapper(MultiAgentEnv):
             if os.getenv("PFCC_DEBUG") == "1" and self._step_count < 8:
                 print(f"[PFCC][debug] step={self._step_count} "
                       f"phi_before={phi_before} phi_after={phi_after}")
+            # PBRS is applied once per frame_skip env steps, so the discount
+            # over that interval is gamma**frame_skip, not gamma.
+            gamma_eff = self.gamma ** self.frame_skip
+            terminal_all = bool(
+                isinstance(terminateds, dict)
+                and terminateds.get("__all__", False)
+            )
             for i, aid in enumerate(self._aids):
                 if isinstance(rewards, dict) and aid in rewards:
+                    phi_next = 0.0 if (
+                        terminal_all
+                        or (isinstance(terminateds, dict)
+                            and bool(terminateds.get(aid, False)))
+                    ) else float(phi_after[i])
                     rewards[aid] = float(rewards[aid]) + (
-                        self.gamma * float(phi_after[i]) - float(phi_before[i])
+                        gamma_eff * phi_next - float(phi_before[i])
                     )
 
         if n_out == 5:

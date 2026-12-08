@@ -21,6 +21,19 @@ def test_variable_indices_follow_collector_layout():
     ]
 
 
+def test_variable_indices_with_phase_feature():
+    # 2 TL agents * (2 edges * 4 features + 1 phase) = 18 channels.
+    idx = _variable_indices(18, 9)
+    assert idx == [
+        [0, 4, 9, 13],
+        [1, 5, 10, 14],
+        [2, 6, 11, 15],
+        [3, 7, 12, 16],
+    ]
+    # phase channels (8, 17) must never be treated as queue/density
+    assert 8 not in idx[2] and 17 not in idx[2]
+
+
 def test_split_masks_by_episode():
     ep = np.repeat(np.arange(5), 2)  # 10 windows, 5 episodes
     train, val = _split_masks(10, 0.4, ep)

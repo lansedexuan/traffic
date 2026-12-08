@@ -39,6 +39,25 @@ def test_score_forecast_prefers_low_queue():
     assert s[0] < s[1]
 
 
+def test_score_forecast_max_agg_tracks_starved_edge():
+    # Candidate 0: [6, 0] (mean 3, max 6); candidate 1: [4, 4] (mean 4,
+    # max 4).  Mean prefers 0, max prefers 1: the aggregation matters.
+    mean = np.zeros((2, 1, 8), dtype=np.float32)
+    mean[0, 0, [2, 6]] = [6.0, 0.0]
+    mean[1, 0, [2, 6]] = [4.0, 4.0]
+    q = np.repeat(mean[..., None], 3, axis=-1)
+    s_mean = score_forecast(
+        mean, q, [2, 6], (0.1, 0.5, 0.9),
+        LookaheadConfig(risk_lambda=0.0, queue_agg="mean"),
+    )
+    s_max = score_forecast(
+        mean, q, [2, 6], (0.1, 0.5, 0.9),
+        LookaheadConfig(risk_lambda=0.0, queue_agg="max"),
+    )
+    assert s_mean[0] < s_mean[1]  # mean: 3 < 4
+    assert s_max[1] < s_max[0]    # max: 4 < 6
+
+
 def test_select_tl_action_uses_candidate_queue():
     pred = _fake_predict([2.0, 1.0], [2.0, 1.0])
     best, score, scores = select_tl_action(
@@ -49,6 +68,17 @@ def test_select_tl_action_uses_candidate_queue():
     assert best == 1
     assert scores.shape == (2,)
     assert score == float(scores[1])
+
+
+def test_select_tl_action_margin_keeps_policy_on_small_gain():
+    pred = _fake_predict([2.0, 1.0], [2.0, 1.0])
+    best, _, _ = select_tl_action(
+        pred, np.zeros((6, 8), np.float32), np.zeros(3, np.float32),
+        tl_index=0, candidates=[0, 1], queue_indices=[2, 6],
+        quantile_levels=(0.1, 0.5, 0.9), horizon=3,
+        config=LookaheadConfig(margin=1.5),
+    )
+    assert best == 0
 
 
 def test_select_tl_action_penalizes_uncertainty():

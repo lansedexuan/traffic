@@ -32,18 +32,25 @@ from cotvts.predictors.train import (  # noqa: E402
 
 def _print_metrics(m: dict) -> None:
     print("\n=== GA-ACP per-horizon ===")
-    print(f"{'h':>3s} {'MAE':>10s} {'RMSE':>10s} {'sMAPE':>8s} {'persist':>10s} {'skill':>8s} {'cover':>7s}")
+    print(f"{'h':>3s} {'MAE':>10s} {'RMSE':>10s} {'sMAPE':>8s} "
+          f"{'persist':>10s} {'skill':>8s} {'cover':>7s} {'pin':>8s} {'IS80':>9s}")
     for r in m.get("per_horizon", []):
         cov = f"{r['coverage']:.3f}" if "coverage" in r else "  -  "
+        pin = f"{r['pinball_mean']:.4f}" if "pinball_mean" in r else "   -   "
+        iss = f"{r['interval_score']:.3f}" if "interval_score" in r else "    -   "
         print(f"{r['horizon']:3d} {r['mae']:10.4f} {r['rmse']:10.4f} "
-              f"{r['smape']:7.2f}% {r['persistence_mae']:10.4f} {r['skill']:+8.3f} {cov:>7s}")
+              f"{r['smape']:7.2f}% {r['persistence_mae']:10.4f} "
+              f"{r['skill']:+8.3f} {cov:>7s} {pin:>8s} {iss:>9s}")
     print("\n=== per-variable ===")
     for r in m.get("per_variable", []):
-        print(f"{r['variable']:8s} MAE={r['mae']:.4f} RMSE={r['rmse']:.4f}")
-    print(f"overall MAE={m.get('overall_mae'):.4f}")
+        print(f"{r['variable']:8s} MAE={r['mae']:.4f} RMSE={r['rmse']:.4f} "
+              f"skill={r.get('skill', float('nan')):+.3f}")
+    print(f"overall MAE={m.get('overall_mae'):.4f} "
+          f"skill={m.get('overall_skill', float('nan')):+.3f}")
     if "coverage" in m:
-        print(f"central interval coverage={m['coverage']:.4f}, "
-              f"width={m['interval_width']:.4f}")
+        print(f"PICP80={m['coverage']:.4f}, MPIW80={m['interval_width']:.4f}, "
+              f"IS80={m['interval_score']:.4f}, "
+              f"pinball={m['pinball_mean']:.4f}")
 
 
 def main() -> int:

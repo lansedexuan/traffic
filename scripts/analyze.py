@@ -30,8 +30,16 @@ METRIC_KEYS = [
     "ttc_lt3_per_veh_km",
     "aql_m",
     "aql_m_exp",
+    "aql_m_zero_incl",
+    "aql_m_exp_zero_incl",
     "awt",
     "throughput_veh_h",
+    "pfcc_override_rate",
+    "pfcc_decisions",
+    "pfcc_overrides",
+    "pfcc_switch_overrides",
+    "pfcc_min_green_blocked",
+    "pfcc_max_green_forced",
     "n",
 ]
 
@@ -46,11 +54,23 @@ def _fmt(v):
 
 
 def _parse_run(name: str):
-    """Parse ``E00__...__s43__...`` -> (exp_id, seed)."""
+    """Parse run-like or manual eval directory names -> (exp_id, seed)."""
     m = re.match(r"^(E\d+)__.*__s(\d+)__", name)
-    if not m:
-        return "", None
-    return m.group(1), int(m.group(2))
+    if m:
+        return m.group(1), int(m.group(2))
+    # Manual eval dirs: E05_pbrs_1x6_s42_eval
+    m = re.match(r"^(E\d+)_", name)
+    seed_m = re.search(r"_s(\d+)(?:_|$)", name)
+    if m:
+        return m.group(1), int(seed_m.group(1)) if seed_m else None
+    # Manual eval dirs: pfcc_e4_1x1_s42_fullmetrics / pfcc_e5_lookahead_1x1_s42
+    m = re.match(r"^pfcc_(e\d+)_", name, flags=re.I)
+    seed_m = re.search(r"_s(\d+)(?:_|$)", name)
+    if m:
+        return m.group(1).upper(), int(seed_m.group(1)) if seed_m else None
+    if name.startswith("baseline_"):
+        return "BASELINE", None
+    return "", None
 
 
 def main() -> int:
@@ -76,10 +96,22 @@ def main() -> int:
             print(f"[analyze][WARN] failed to read {path}: {exc}")
             continue
         agg = data.get("aggregate", {}) or {}
+        if any(bool(e.get("degenerate"))
+               for e in data.get("per_episode", [])):
+            print(f"[analyze][skip-degenerate] {path}")
+            continue
         run_name = path.parent.name
         if run_name == "eval":
             run_name = path.parent.parent.name
+        # Do not let superseded or smoke evaluations contaminate the tables.
+        if "_fixed" in run_name or "smoke" in run_name.lower():
+            print(f"[analyze] skip deprecated/smoke: {run_name}")
+            continue
+        if data.get("episodes") not in (None, 20, "20"):
+            print(f"[analyze] skip non-20-episode eval: {run_name}")
+            continue
         exp_id, train_seed = _parse_run(run_name)
+        eval_git = ((data.get("git") or {}).get("sha") or "")[:8] or "legacy"
         row = {
             "run": run_name,
             "exp_id": exp_id,
@@ -87,6 +119,7 @@ def main() -> int:
             "policy": data.get("policy", "checkpoint"),
             "scenario": data.get("scenario", ""),
             "episodes": data.get("episodes", ""),
+            "eval_git": eval_git,
             "checkpoint": data.get("checkpoint") or "",
         }
         for k in METRIC_KEYS:
@@ -100,7 +133,8 @@ def main() -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     fieldnames = (
-        ["run", "exp_id", "seed", "policy", "scenario", "episodes", "checkpoint"]
+        ["run", "exp_id", "seed", "policy", "scenario", "episodes",
+         "eval_git", "checkpoint"]
         + [f"{k}_{s}" for k in METRIC_KEYS for s in ("mean", "std")]
     )
     with open(out, "w", newline="", encoding="utf-8") as f:
@@ -126,14 +160,25 @@ def main() -> int:
     if args.aggregate:
         groups = {}
         for r in rows:
-            key = (r.get("exp_id") or r["run"], r["scenario"], r["policy"])
+            key = (r.get("exp_id") or r["run"], r["scenario"],
+                   r["policy"], r.get("eval_git", "legacy"))
             groups.setdefault(key, []).append(r)
         summary_rows = []
-        for (exp_id, scenario, policy), group in sorted(groups.items()):
+        for (exp_id, scenario, policy, eval_git), group in sorted(groups.items()):
+            # A run/eval should contribute one row per training seed.  Keep
+            # the latest duplicate (e.g. a re-evaluation) instead of counting
+            # the same seed twice.
+            dedup = {}
+            for r in group:
+                skey = r["seed"] if r["seed"] is not None else r["run"]
+                if skey not in dedup or str(r["run"]) > str(dedup[skey]["run"]):
+                    dedup[skey] = r
+            group = list(dedup.values())
             outrow = {
                 "exp_id": exp_id,
                 "scenario": scenario,
                 "policy": policy,
+                "eval_git": eval_git,
                 "n_seeds": len(group),
                 "seeds": ",".join(str(r["seed"]) for r in group if r["seed"] is not None),
             }
@@ -156,7 +201,7 @@ def main() -> int:
         agg_out = Path(args.aggregate_out)
         agg_out.parent.mkdir(parents=True, exist_ok=True)
         agg_fields = (
-            ["exp_id", "scenario", "policy", "n_seeds", "seeds"]
+            ["exp_id", "scenario", "policy", "eval_git", "n_seeds", "seeds"]
             + [f"{k}_{s}" for k in METRIC_KEYS for s in ("mean", "std")]
             + ["runs"]
         )
@@ -167,14 +212,15 @@ def main() -> int:
                 writer.writerow({k: _fmt(row.get(k)) for k in agg_fields})
 
         print("\n=== Seed aggregate (mean of per-seed means ± std across seeds) ===")
-        print(f"{'exp':6s} {'scenario':14s} {'policy':10s} {'seeds':5s} {'delay_p':>18s} {'att':>18s} {'ttc/km':>18s}")
+        print(f"{'exp':6s} {'scenario':14s} {'policy':10s} {'git':8s} {'seeds':5s} {'delay_p':>18s} {'att':>18s} {'ttc/km':>18s}")
         for r in summary_rows:
             def pm(k):
                 m, s = r.get(f"{k}_mean"), r.get(f"{k}_std")
                 return f"{m:.3f}±{s:.3f}" if m is not None else "-"
             print(
                 f"{str(r['exp_id']):6s} {str(r['scenario']):14s} {str(r['policy']):10s} "
-                f"{str(r['n_seeds']):5s} {pm('delay_paper'):>18s} {pm('att'):>18s} "
+                f"{str(r['eval_git']):8s} {str(r['n_seeds']):5s} "
+                f"{pm('delay_paper'):>18s} {pm('att'):>18s} "
                 f"{pm('ttc_lt3_per_veh_km'):>18s}"
             )
         print(f"\n[analyze] seed aggregate -> {agg_out}")

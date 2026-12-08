@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -35,6 +37,35 @@ ROOT = Path(__file__).resolve().parents[1]
 for _p in (ROOT, ROOT / "flow" / "examples", ROOT / "src"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
+
+
+def _git_info() -> dict:
+    try:
+        sha = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT,
+            stderr=subprocess.DEVNULL,
+        ).decode().strip()
+        dirty = bool(subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=ROOT,
+            stderr=subprocess.DEVNULL,
+        ).decode().strip())
+        return {"sha": sha, "dirty": dirty}
+    except Exception:
+        return {"sha": "", "dirty": None}
+
+
+def _sha256_path(path: Path | None) -> str | None:
+    if path is None or not path.exists():
+        return None
+    h = hashlib.sha256()
+    if path.is_file():
+        h.update(path.read_bytes())
+        return h.hexdigest()
+    for p in sorted(path.rglob("*")):
+        if p.is_file():
+            h.update(str(p.relative_to(path)).encode("utf-8"))
+            h.update(p.read_bytes())
+    return h.hexdigest()
 
 
 def _reap_sumo_children() -> None:
@@ -226,29 +257,58 @@ def parse_tripinfo(path: Path, speed_limit: float = 15.0) -> dict:
 
 
 def parse_queue(path: Path) -> dict:
-    """Parse SUMO queue-output; returns mean queue length/time over lanes/steps."""
+    """Parse SUMO queue-output with zero-inclusive and conditional means.
+
+    SUMO only emits a ``<lane>`` record when that lane has a queue (or an
+    experimental queue); empty timesteps use ``<lanes/>``.  A plain mean over
+    emitted records is therefore a *conditional* queue length, not AQL.
+    We report both, plus the zero-inclusive mean over timesteps × lanes seen.
+    """
     import re
 
     text = path.read_text(encoding="utf-8", errors="replace")
+    # SUMO 1.10 uses <data timestep="...">; older/export formats use <step>.
+    blocks = re.findall(
+        r'<(data|step)\b[^>]*(?:timestep|time)="([^"]+)"[^>]*>'
+        r'(.*?)</\1>',
+        text, flags=re.S,
+    )
     vals, exps, times = [], [], []
-    for m in re.finditer(r"<lane\b[^>]*>", text):
-        tag = m.group(0)
-        q = re.search(r'queueing_length="([^"]+)"', tag)
-        qe = re.search(r'queueing_length_experimental="([^"]+)"', tag)
-        qt = re.search(r'queueing_time="([^"]+)"', tag)
-        try:
-            if q:
-                vals.append(float(q.group(1)))
-            if qe:
-                exps.append(float(qe.group(1)))
-            if qt:
-                times.append(float(qt.group(1)))
-        except ValueError:
-            pass
+    lane_ids = set()
+    for _tag, _ts, body in blocks:
+        for tag in re.findall(r"<lane\b[^>]*>", body):
+            m_id = re.search(r'id="([^"]+)"', tag)
+            if m_id:
+                lane_ids.add(m_id.group(1))
+            q = re.search(r'queueing_length="([^"]+)"', tag)
+            qe = re.search(r'queueing_length_experimental="([^"]+)"', tag)
+            qt = re.search(r'queueing_time="([^"]+)"', tag)
+            try:
+                if q:
+                    vals.append(float(q.group(1)))
+                if qe:
+                    exps.append(float(qe.group(1)))
+                if qt:
+                    times.append(float(qt.group(1)))
+            except ValueError:
+                pass
+    n_steps = len(blocks)
+    n_lanes = len(lane_ids)
+    denom = n_steps * n_lanes
     return dict(
+        # legacy conditional means (kept for backward compatibility)
         aql_m=float(np.mean(vals)) if vals else None,
         aql_m_exp=float(np.mean(exps)) if exps else None,
         queue_time_mean=float(np.mean(times)) if times else None,
+        # zero-inclusive means: all lanes × all timesteps
+        aql_m_zero_incl=(
+            float(np.sum(vals) / denom) if denom > 0 and vals else None
+        ),
+        aql_m_exp_zero_incl=(
+            float(np.sum(exps) / denom) if denom > 0 and exps else None
+        ),
+        queue_lanes=int(n_lanes),
+        queue_timesteps=int(n_steps),
     )
 
 
@@ -313,6 +373,9 @@ def main() -> int:
     speed_limit = float(
         flow_params["env"].additional_params.get("target_velocity", 15.0)
     )
+    total_veh = int(
+        flow_params["env"].additional_params.get("total_veh", 0) or 0
+    )
 
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir = Path(args.output_dir) if args.output_dir else (
@@ -370,7 +433,31 @@ def main() -> int:
                 history_len=int(os.getenv("PFCC_HISTORY", "24")),
                 frame_skip=int(os.getenv("PFCC_FRAME_SKIP", "2")),
                 min_green_steps=int(os.getenv("PFCC_MIN_GREEN", "10")),
+                max_green_steps=int(os.getenv("PFCC_MAX_GREEN", "30")),
+                lookahead_margin=float(os.getenv("PFCC_MARGIN", "0.0")),
+                queue_agg=os.getenv("PFCC_QUEUE_AGG", "max"),
+                potential_agg=os.getenv("PFCC_PHI_AGG", "mean"),
+                queue_calibration=os.getenv("PFCC_QUEUE_CALIB", "calibrated"),
                 phi_scale=float(os.getenv("PFCC_PHI_SCALE", "1.0")),
+                phi_mode=os.getenv("PFCC_PHI_MODE", "reference"),
+                phi_variable=os.getenv("PFCC_PHI_VARIABLE", "queue"),
+                phi_max_combos=int(os.getenv("PFCC_PHI_MAX_COMBOS", "64")),
+                risk_mask=os.getenv("PFCC_RISK_MASK", "0") == "1",
+                risk_calib=(os.getenv("PFCC_RISK_CALIB", "").strip()
+                            or None),
+                risk_threshold_quantile=float(
+                    os.getenv("PFCC_RISK_TAU", "0.6")
+                ),
+                risk_alpha=float(os.getenv("PFCC_RISK_ALPHA", "0.2")),
+                mpc=os.getenv("PFCC_MPC", "0") == "1",
+                mpc_margin=float(os.getenv("PFCC_MPC_MARGIN", "0.0")),
+                mpc_risk_lambda=float(
+                    os.getenv("PFCC_MPC_RISK_LAMBDA", "0.0")
+                ),
+                mpc_plan_every=int(os.getenv("PFCC_MPC_PLAN_EVERY", "6")),
+                mpc_switch_frames=os.getenv(
+                    "PFCC_MPC_SWITCH_FRAMES", "0,3,6,9"
+                ),
             )
         elif use_its:
             from flow.envs.multiagent.iTransformer import ITSPredictorWrapper
@@ -510,6 +597,8 @@ def main() -> int:
                         or truncated.get("__all__", False)
                     )
             rec["steps"] = steps
+            if use_pfcc and hasattr(env, "get_stats"):
+                rec["pfcc_stats"] = env.get_stats()
         finally:
             env.close()
             # Flow's close() does not always reap the SUMO child; force-kill
@@ -562,6 +651,15 @@ def main() -> int:
                 print(f"[eval][WARN] queue parse failed: {exc}")
         if rec.get("n") is not None:
             rec["throughput_veh_h"] = float(rec["n"]) / max(horizon / 3600.0, 1e-9)
+            if total_veh > 0:
+                rec["total_veh"] = total_veh
+                rec["completion_rate"] = float(rec["n"]) / total_veh
+                # CoTV baselines complete all initially placed vehicles; a
+                # policy that strands most of them must not be rewarded with
+                # a low ATT computed only over the few that finished.
+                rec["degenerate"] = bool(
+                    rec["completion_rate"] < 0.8 or rec["throughput_veh_h"] <= 0
+                )
         if ssm_path is not None and not args.no_ttc:
             stable = out_dir / f"seed_{seed}_ssm.xml"
             stable.write_bytes(ssm_path.read_bytes())
@@ -586,7 +684,9 @@ def main() -> int:
         )
 
     keys = ["att", "delay", "delay_paper", "fuel_l100km", "co2_g_per_km",
-            "awt", "depart_delay", "aql_m", "aql_m_exp", "queue_time_mean",
+            "awt", "depart_delay", "aql_m", "aql_m_exp",
+            "aql_m_zero_incl", "aql_m_exp_zero_incl",
+            "queue_lanes", "queue_timesteps", "queue_time_mean",
             "throughput_veh_h", "ttc_lt3", "ttc_lt3_per_veh_km", "n"]
     aggregate = {}
     for k in keys:
@@ -597,15 +697,43 @@ def main() -> int:
                 std=float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0,
                 n=len(vals),
             )
+    # Lookahead diagnostics (D3): aggregate override/min-green counters.
+    stat_rows = [r.get("pfcc_stats") for r in per_episode
+                 if isinstance(r.get("pfcc_stats"), dict)]
+    if stat_rows:
+        for sk in ("decisions", "overrides", "switch_overrides",
+                   "min_green_blocked", "max_green_forced",
+                   "risk_blocked", "risk_forced", "risk_mean",
+                   "mpc_plans", "mpc_switches", "mpc_holds",
+                   "mpc_forced"):
+            vals = [float(r.get(sk, 0)) for r in stat_rows]
+            aggregate[f"pfcc_{sk}"] = dict(
+                mean=float(np.mean(vals)),
+                std=float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0,
+                n=len(vals),
+            )
+        dec = sum(r.get("decisions", 0) for r in stat_rows)
+        ov = sum(r.get("overrides", 0) for r in stat_rows)
+        aggregate["pfcc_override_rate"] = dict(
+            mean=float(ov / dec) if dec else 0.0,
+            std=0.0, n=len(stat_rows),
+        )
 
+    tracked_env = {
+        k: v for k, v in os.environ.items()
+        if k.startswith(("PFCC", "ITS_")) or k in ("USE_ITS", "RL_GAMMA")
+    }
     summary = dict(
         checkpoint=str(checkpoint) if checkpoint is not None else None,
+        checkpoint_sha256=_sha256_path(checkpoint),
         policy=args.policy,
         cycle_seconds=args.cycle_seconds if args.policy in ("fixedtime", "fixedtime_cav") else None,
         scenario=scenario,
         use_its=use_its,
         its_ckpt=os.getenv("ITS_CKPT", ""),
         its_h_used=os.getenv("ITS_H_USED", ""),
+        env_vars=tracked_env,
+        git=_git_info(),
         episodes=args.episodes,
         seed_start=args.seed_start,
         output_dir=str(out_dir),

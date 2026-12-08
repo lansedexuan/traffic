@@ -1,0 +1,39 @@
+# E17: CoTV + phase-aware, causal-action GA-ACP PBRS only (1x1).
+# Same protocol as E05 but with the phase-feature, graph-residual,
+# causal-action predictor; lookahead stays OFF so PPO log-probs remain valid.
+id: E17
+name: cotv_pbrs_phase_1x1
+hypothesis: "A predictor that actually models queue dynamics and signal phase provides a useful PBRS potential, improving CoTV sample efficiency."
+scenario: CoTV_grid
+ray_name: CoTV_1x1grid
+seeds: [42]
+num_steps: 150
+workers: 15
+env_vars:
+  USE_ITS: "0"
+  PFCC: "1"
+  PFCC_CKPT: "checkpoints/ga_acp_1x1_phase_causal_s42_e80.pt"
+  PFCC_LOOKAHEAD: "0"
+  PFCC_PBRS: "1"
+  PFCC_GAMMA: "0.999"
+  PFCC_HISTORY: "24"
+  PFCC_FRAME_SKIP: "2"
+  PFCC_MIN_GREEN: "10"
+  PFCC_PHI_SCALE: "10.0"
+  PFCC_DEVICE: "cpu"
+model:
+  predictor: ga_acp_phase_causal
+  integration: pbrs
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "Pilot seed 42 only. Compare against E00 seed 42 150-iter. No lookahead during training."

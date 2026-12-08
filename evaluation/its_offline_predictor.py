@@ -18,6 +18,7 @@ import random
 import argparse
 from collections import deque
 from importlib.machinery import SourceFileLoader
+from typing import Optional
 
 import numpy as np
 import torch
@@ -171,7 +172,14 @@ def _build_tl_edge_map(env, tl_ids) -> dict:
     edge_map = {}
     for tl in tl_ids:
         edges = raw.get(tl, raw.get(str(tl), []))
-        edge_map[str(tl)] = [_normalize_edge(e) for e in edges]
+        seen = set()
+        deduped = []
+        for e in edges:
+            name = _normalize_edge(e)
+            if name not in seen:
+                seen.add(name)
+                deduped.append(name)
+        edge_map[str(tl)] = deduped
 
     if not any(edge_map.values()):
         raise RuntimeError(
@@ -180,11 +188,40 @@ def _build_tl_edge_map(env, tl_ids) -> dict:
     return edge_map
 
 
+def _signal_phase_value(env, aid) -> float:
+    """Normalized signal state; parse CoTV's actual state, not program index."""
+    try:
+        state = str(env.k.traffic_light.get_state(str(aid)))
+        low = state.lower()
+        if low:
+            yellow = 1.0 if "y" in low else 0.0
+            # "GrGr"/"yryr" -> direction 0; "rGrG"/"ryry" -> direction 1.
+            direction = 0.0 if low[0] in ("g", "y") else 1.0
+            return float((direction + 0.5 * yellow) / 1.5)
+    except Exception:
+        pass
+    try:
+        i = int(str(aid).split("center")[-1])
+        return float(
+            (float(env.direction[i]) + 0.5 * float(env.currently_yellow[i]))
+            / 1.5
+        )
+    except Exception:
+        pass
+    try:
+        return max(0.0, min(float(env.k.traffic_light.get_phase(str(aid))) / 10.0,
+                            1.0))
+    except Exception:
+        return 0.0
+
+
 def get_real_features(env, tl_ids, edge_map, num_local_edges: int,
-                      queue_thresh_m: float = 10.0) -> np.ndarray:
+                      queue_thresh_m: float = 10.0,
+                      c_per_agent: Optional[int] = None) -> np.ndarray:
     """Extract per-TL features ``[dens, speed, queue, dist]`` per incoming edge.
 
-    Returns a flat vector of shape ``(len(tl_ids) * 4 * num_local_edges,)``.
+    Returns a flat vector of shape ``(len(tl_ids) * 4 * num_local_edges,)``
+    (or one extra phase scalar per TL when ``c_per_agent`` allocates it).
 
     Fixes vs the old implementation:
       * nearest-M vehicles: ``position`` is distance from the edge start, so the
@@ -244,7 +281,12 @@ def get_real_features(env, tl_ids, edge_map, num_local_edges: int,
         for (dens, sp, q, dist) in lane_feats:
             tl_vec += [dens, sp, q, dist]
 
-        out.append(np.asarray(tl_vec, dtype=np.float32))
+        cpa = int(c_per_agent or 4 * num_local_edges)
+        if len(tl_vec) < cpa and cpa > 4 * num_local_edges:
+            tl_vec.append(_signal_phase_value(env, aid))
+        if len(tl_vec) < cpa:
+            tl_vec += [0.0] * (cpa - len(tl_vec))
+        out.append(np.asarray(tl_vec[:cpa], dtype=np.float32))
 
     return np.concatenate(out, axis=0).astype(np.float32)
 
@@ -332,8 +374,39 @@ def _step_env(env, actions):
     return obs, done, global_done
 
 
+def _phase_policy_actions(env, obs, tl_ids, tl_ids_set, step, next_switch,
+                          min_green, max_green, rng):
+    """Semi-Markov random signal policy for counterfactual data collection.
+
+    A TL emits action 1 only on the frame where it switches phase, then holds
+    action 0 for a random green duration.  Per-second random switching (the old
+    behaviour) makes the signal oscillate every ~2 s; the resulting action
+    signal is swamped by inflow noise and cannot be learned by a forecaster.
+    This policy also matches the lookahead query shape: one intervention,
+    then hold.
+    """
+    act_tl = env.action_space_tl
+    act_av = env.action_space_av
+    actions = {}
+    for aid in obs:
+        if aid == "__all__":
+            continue
+        if aid in tl_ids_set:
+            i = tl_ids.index(aid)
+            if step >= next_switch[i]:
+                actions[aid] = np.asarray([1.0], dtype=act_tl.dtype)
+                next_switch[i] = step + int(rng.integers(min_green, max_green + 1))
+            else:
+                actions[aid] = np.asarray([0.0], dtype=act_tl.dtype)
+        else:
+            actions[aid] = act_av.sample()
+    return actions
+
+
 def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
-                         out_path: str, skip: int = 1, seed: int = 42):
+                         out_path: str, skip: int = 1, seed: int = 42,
+                         phase: bool = False, tl_policy: str = "phase",
+                         min_green: int = 8, max_green: int = 20):
     """Collect trajectories and slice correct (X, Y) windows.
 
     P0-1 fix: we first store the full trajectory at a fixed frame interval
@@ -341,11 +414,18 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
     guarantees ``X`` ends at t and ``Y`` starts at t+1 (trace index), i.e. the
     labels are genuinely future frames.
 
+    ``tl_policy='phase'`` samples semimarkov green durations (recommended for
+    action-conditioned training).  ``'random'`` reproduces the legacy
+    per-second Bernoulli policy.
+
     Output npz fields: X, Y, L, H, C, C_per_agent, frame_interval,
     num_local_edges, tl_ids, seed.
     """
+    if tl_policy not in ("phase", "random"):
+        raise ValueError(f"unknown tl_policy: {tl_policy}")
     random.seed(seed)
     np.random.seed(seed)
+    rng = np.random.default_rng(seed)
     # The CLI seed must control traffic, not a stale parent-shell SUMO_SEED.
     os.environ["SUMO_SEED"] = str(int(seed) * 1000)
     flow_params = _load_flow_params_from_any(exp_config)
@@ -384,11 +464,18 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
 
         # Frame 0 at reset; action 0 is a dummy (no action led to frame 0).
         action_dim = len(tl_ids) + 1
-        traj = [get_real_features(env, tl_ids, edge_map, num_local_edges)]
+        c_pa = 4 * num_local_edges + (1 if phase else 0)
+        traj = [get_real_features(
+            env, tl_ids, edge_map, num_local_edges, c_per_agent=c_pa
+        )]
         action_traj = [np.zeros(action_dim, dtype=np.float32)]
 
         done_all = False
         step_cnt = 0
+        sim_step = 0
+        next_switch = rng.integers(
+            min_green, max_green + 1, size=len(tl_ids)
+        )
         horizon = int(getattr(env.env_params, "horizon", 720))
         max_frames = horizon // max(1, skip) + 2
 
@@ -401,7 +488,14 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
             # `skip` s.
             frame_actions = []
             for _ in range(max(1, skip)):
-                actions = _sample_actions(env, obs, tl_ids_set)
+                if tl_policy == "phase":
+                    actions = _phase_policy_actions(
+                        env, obs, tl_ids, tl_ids_set, sim_step, next_switch,
+                        min_green, max_green, rng,
+                    )
+                else:
+                    actions = _sample_actions(env, obs, tl_ids_set)
+                sim_step += 1
                 frame_actions.append(
                     _action_vector(actions, tl_ids, tl_ids_set)
                 )
@@ -413,11 +507,21 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
                 break
             if frame_actions:
                 vec = frame_actions[-1].copy()
+                # A phase switch is an event inside the frame; OR it across
+                # substeps so a switch in the first substep is not lost when
+                # skip=2.  CAV acceleration stays the mean over substeps.
+                if len(frame_actions) > 1:
+                    vec[:-1] = np.max(
+                        np.stack([a[:-1] for a in frame_actions], axis=0),
+                        axis=0,
+                    )
                 vec[-1] = float(np.mean([a[-1] for a in frame_actions]))
                 action_traj.append(vec)
             else:
                 action_traj.append(np.zeros(action_dim, dtype=np.float32))
-            traj.append(get_real_features(env, tl_ids, edge_map, num_local_edges))
+            traj.append(get_real_features(
+                env, tl_ids, edge_map, num_local_edges, c_per_agent=c_pa
+            ))
 
         traj_arr = np.stack(traj, axis=0).astype(np.float32)
         act_arr = np.stack(action_traj, axis=0).astype(np.float32)

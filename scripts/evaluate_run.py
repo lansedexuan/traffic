@@ -71,11 +71,14 @@ def evaluate_one(run_id: str, episodes: int = 20, seed_start: int = 1001,
         print(f"[eval-run] skip {run_id}: already evaluated")
         return False
 
-    progress = (summary.get("metrics") or {}).get("progress_source")
-    if not progress:
-        print(f"[eval-run] skip {run_id}: no progress_source")
-        return False
-    ckpt = _latest_checkpoint(progress)
+    ckpt_info = summary.get("checkpoint") or {}
+    ckpt = ROOT / ckpt_info["path"] if ckpt_info.get("path") else None
+    if ckpt is None or not ckpt.exists():
+        progress = (summary.get("metrics") or {}).get("progress_source")
+        if not progress:
+            print(f"[eval-run] skip {run_id}: no stable checkpoint/progress")
+            return False
+        ckpt = _latest_checkpoint(progress)
 
     cfg_path = ROOT / summary["config"]
     cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
@@ -103,17 +106,42 @@ def evaluate_one(run_id: str, episodes: int = 20, seed_start: int = 1001,
 
     ev = json.loads((out_dir / "eval_summary.json").read_text(encoding="utf-8"))
     agg = ev.get("aggregate", {})
+    rates = [
+        float(e["completion_rate"]) for e in ev.get("per_episode", [])
+        if e.get("completion_rate") is not None
+    ]
+    mean_rate = (sum(rates) / len(rates)) if rates else None
+    min_rate = min(rates) if rates else None
+    thr = agg.get("throughput_veh_h")
+    if isinstance(thr, dict):
+        thr = thr.get("mean")
+    # A single stochastic non-insertion episode (e.g. SUMO demand) must not
+    # invalidate a run whose mean completion is healthy; keep the worst
+    # episode as a diagnostic instead of using any(per-episode degenerate).
+    degenerate = bool(
+        (mean_rate is not None and mean_rate < 0.8)
+        or float(thr or 0.0) <= 0.0
+    )
     block = {
         "protocol": "deterministic-20ep",
         "seeds": [int(seed_start) + i for i in range(int(episodes))],
         "episodes": int(episodes),
         "metrics": agg,
+        "completion_rate_mean": mean_rate,
+        "completion_rate_min": min_rate,
+        "episodes_below_80": int(sum(r < 0.8 for r in rates)),
+        "valid": not degenerate,
+        "degenerate": degenerate,
         "summary_path": str((out_dir / "eval_summary.json").relative_to(ROOT)),
     }
     conclusion = (
-        "Baseline {scen} seed {seed}: ATT {att:.2f}±{att_s:.2f}, "
+        "{flag}Baseline {scen} seed {seed}: ATT {att:.2f}±{att_s:.2f}, "
         "delay_paper {d:.2f}±{d_s:.2f}, TTC/km {ttc:.3f}."
     ).format(
+        flag=(
+            f"[DEGENERATE: mean completion {mean_rate:.1%}] "
+            if degenerate and mean_rate is not None else ""
+        ),
         scen=scenario, seed=summary.get("seed"),
         att=agg.get("att", {}).get("mean", float("nan")),
         att_s=agg.get("att", {}).get("std", float("nan")),

@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional, Sequence
 
+import os
+
 import numpy as np
 
 from .ga_acp_runtime import GAACPRuntime
@@ -15,6 +17,10 @@ class PFCCConfig:
     risk_lambda: float = 0.5
     horizon_weights: Optional[Sequence[float]] = None
     gamma: float = 0.999
+    lookahead_margin: float = 0.0
+    queue_agg: str = "max"
+    potential_agg: str = "mean"
+    potential_variable: str = "queue"
 
 
 class PFCCController:
@@ -31,6 +37,8 @@ class PFCCController:
         self.lookahead = LookaheadConfig(
             risk_lambda=self.config.risk_lambda,
             horizon_weights=self.config.horizon_weights,
+            margin=self.config.lookahead_margin,
+            queue_agg=self.config.queue_agg,
         )
         self.queue_indices = runtime.queue_indices()
 
@@ -47,7 +55,7 @@ class PFCCController:
         if n > len(vec):
             raise ValueError(f"n_tl={n} exceeds action dim {len(vec)}")
         for tl in range(n):
-            best, _, _ = select_tl_action(
+            best, _, scores = select_tl_action(
                 self.runtime.predict,
                 history,
                 vec,
@@ -58,6 +66,11 @@ class PFCCController:
                 horizon=self.runtime.config.horizon,
                 config=self.lookahead,
             )
+            if os.getenv("PFCC_DEBUG") == "1":
+                print(f"[PFCC][score] tl={tl} base={vec[tl]} "
+                      f"candidates={list(candidates)} "
+                      f"scores={np.round(scores, 5).tolist()} best={best}",
+                      flush=True)
             vec[tl] = float(best)
         return vec
 
@@ -72,6 +85,8 @@ class PFCCController:
                 a[None, None, :], self.runtime.config.horizon, axis=1
             )
         values = self.runtime.congestion_potential(
-            x, action, horizon_weights=self.config.horizon_weights
+            x, action, horizon_weights=self.config.horizon_weights,
+            queue_agg=self.config.potential_agg,
+            variable=self.config.potential_variable,
         )
         return float(values[0])

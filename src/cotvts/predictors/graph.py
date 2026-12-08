@@ -81,4 +81,13 @@ class GraphMixer(nn.Module):
         grouped = tokens.view(b, self.n_tl, self.c_per_tl, d).mean(dim=2)
         mixed = grouped + self.layer(grouped, adj)
         mixed = self.norm(mixed)
-        return mixed.unsqueeze(2).expand(-1, -1, self.c_per_tl, -1).reshape(b, c, d)
+        context = (
+            mixed.unsqueeze(2)
+            .expand(-1, -1, self.c_per_tl, -1)
+            .reshape(b, c, d)
+        )
+        # Residual mixing: keep each variable's own token, add neighbour
+        # context.  Replacing tokens with the broadcast pooled vector would
+        # make every token identical (token collapse), which in turn makes
+        # cross-attention query-independent and kills action conditioning.
+        return tokens + context
