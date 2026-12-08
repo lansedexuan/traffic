@@ -96,9 +96,20 @@ def main() -> int:
             print(f"[analyze][WARN] failed to read {path}: {exc}")
             continue
         agg = data.get("aggregate", {}) or {}
-        if any(bool(e.get("degenerate"))
-               for e in data.get("per_episode", [])):
-            print(f"[analyze][skip-degenerate] {path}")
+        # Use mean completion, not any single episode: a stochastic SUMO
+        # insertion miss must not invalidate a healthy run.
+        rates = [
+            float(e["completion_rate"]) for e in data.get("per_episode", [])
+            if e.get("completion_rate") is not None
+        ]
+        mean_rate = (sum(rates) / len(rates)) if rates else None
+        thr = agg.get("throughput_veh_h")
+        if isinstance(thr, dict):
+            thr = thr.get("mean")
+        if ((mean_rate is not None and mean_rate < 0.8)
+                or float(thr or 0.0) <= 0.0):
+            print(f"[analyze][skip-degenerate] {path} "
+                  f"(mean completion={mean_rate})")
             continue
         run_name = path.parent.name
         if run_name == "eval":
