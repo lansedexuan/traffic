@@ -61,6 +61,10 @@ def main() -> int:
                         "(phase) or legacy per-second Bernoulli (random)")
     p.add_argument("--min-green", type=int, default=8)
     p.add_argument("--max-green", type=int, default=20)
+    p.add_argument("--num-observed", type=int, default=1,
+                   help="vehicles per edge used for speed/queue aggregation")
+    p.add_argument("--num-local-edges", type=int, default=0,
+                   help="override edges per TL (0 = env/max)")
     p.add_argument("--out", required=True)
     args = p.parse_args()
 
@@ -73,6 +77,10 @@ def main() -> int:
         out_path=args.out, skip=args.skip, seed=args.seed,
         phase=bool(args.phase), tl_policy=args.tl_policy,
         min_green=args.min_green, max_green=args.max_green,
+        num_observed=int(args.num_observed),
+        num_local_edges_override=(
+            int(args.num_local_edges) if args.num_local_edges > 0 else None
+        ),
     )
 
     out = Path(args.out)

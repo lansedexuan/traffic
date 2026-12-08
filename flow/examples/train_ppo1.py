@@ -338,6 +338,10 @@ def train_rllib(submodule, flags):
                     os.getenv("PFCC_RISK_TAU", "0.6")
                 ),
                 risk_alpha=float(os.getenv("PFCC_RISK_ALPHA", "0.2")),
+                num_observed=(
+                    int(os.environ["PFCC_NUM_OBSERVED"])
+                    if os.getenv("PFCC_NUM_OBSERVED") else None
+                ),
                 mpc=os.getenv("PFCC_MPC", "0") == "1",
                 mpc_margin=float(os.getenv("PFCC_MPC_MARGIN", "0.0")),
                 mpc_risk_lambda=float(

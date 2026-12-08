@@ -163,6 +163,10 @@ def create_env_with_its(env_config=None):
                 os.environ.get("PFCC_RISK_TAU", "0.6")
             ),
             risk_alpha=float(os.environ.get("PFCC_RISK_ALPHA", "0.2")),
+            num_observed=(
+                int(os.environ["PFCC_NUM_OBSERVED"])
+                if os.environ.get("PFCC_NUM_OBSERVED") else None
+            ),
             mpc=os.environ.get("PFCC_MPC", "0") == "1",
             mpc_margin=float(os.environ.get("PFCC_MPC_MARGIN", "0.0")),
             mpc_risk_lambda=float(

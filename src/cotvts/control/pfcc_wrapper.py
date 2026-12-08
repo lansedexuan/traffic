@@ -66,6 +66,7 @@ class PFCCWrapper(MultiAgentEnv):
         risk_calib: Optional[str] = None,
         risk_threshold_quantile: float = 0.6,
         risk_alpha: float = 0.2,
+        num_observed: Optional[int] = None,
         mpc: bool = False,
         mpc_margin: float = 0.0,
         mpc_risk_lambda: float = 0.0,
@@ -182,6 +183,10 @@ class PFCCWrapper(MultiAgentEnv):
         self._edge_map: dict = {}
         self._num_local_edges = 0
         self._c_per_agent = int(runtime.config.c_per_tl)
+        self.num_observed = int(
+            num_observed if num_observed is not None
+            else getattr(env, "num_observed", 1)
+        )
 
     def __getattr__(self, name):
         if name == "env":
@@ -207,6 +212,7 @@ class PFCCWrapper(MultiAgentEnv):
             or max(len(v) for v in self._edge_map.values())
         )
         feat = self._features()
+        self._assert_feature_contract(feat)
         cpa = self._c_per_agent
         self._hist = {
             aid: deque(
@@ -248,7 +254,52 @@ class PFCCWrapper(MultiAgentEnv):
         return get_real_features(
             self.env, self._aids, self._edge_map,
             self._num_local_edges, self._c_per_agent,
+            num_observed=self.num_observed,
         )
+
+    def _assert_feature_contract(self, feat: np.ndarray) -> None:
+        """Fail fast if the runtime layout differs from the ckpt contract."""
+        n_tl = len(self._aids)
+        if int(feat.size) != self._c_per_agent * n_tl:
+            raise ValueError(
+                f"feature size {feat.size} != c_per_agent "
+                f"{self._c_per_agent} * n_tl {n_tl}"
+            )
+        meta = getattr(self.runtime, "meta", {}) or {}
+        if not meta.get("feature_version"):
+            print("[PFCCWrapper][WARN] legacy ckpt without feature contract; "
+                  "layout is only checked by shape.", flush=True)
+            return
+        if int(meta.get("C", feat.size)) != int(feat.size):
+            raise ValueError(
+                f"feature C {feat.size} != ckpt C {meta.get('C')}"
+            )
+        if meta.get("tl_ids"):
+            expected = [x for x in str(meta["tl_ids"]).split(",") if x]
+            if expected and expected != list(self._aids):
+                raise ValueError(
+                    f"TL order mismatch: runtime={self._aids} "
+                    f"ckpt={expected}"
+                )
+        if (meta.get("num_local_edges") is not None
+                and int(meta["num_local_edges"]) != self._num_local_edges):
+            raise ValueError(
+                f"num_local_edges runtime={self._num_local_edges} "
+                f"ckpt={meta['num_local_edges']}"
+            )
+        if (meta.get("num_observed") is not None
+                and int(meta["num_observed"]) != self.num_observed):
+            raise ValueError(
+                f"num_observed runtime={self.num_observed} "
+                f"ckpt={meta['num_observed']}"
+            )
+        if meta.get("phase") is not None:
+            expected_c = 4 * self._num_local_edges + int(bool(meta["phase"]))
+            if expected_c != self._c_per_agent:
+                raise ValueError(
+                    f"c_per_agent {self._c_per_agent} != layout "
+                    f"4*edges+phase={expected_c}"
+                )
 
     def _history_matrix(self) -> np.ndarray:
         rows = []

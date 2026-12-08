@@ -45,6 +45,12 @@ def load_npz(path: str) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray], d
         "C_per_agent": int(d["C_per_agent"]) if "C_per_agent" in d.files else None,
         "frame_interval": int(d["frame_interval"]) if "frame_interval" in d.files else None,
         "seed": int(d["seed"]) if "seed" in d.files else None,
+        "num_local_edges": int(d["num_local_edges"]) if "num_local_edges" in d.files else None,
+        "num_observed": int(d["num_observed"]) if "num_observed" in d.files else None,
+        "phase": bool(int(d["phase"])) if "phase" in d.files else None,
+        "feature_version": str(d["feature_version"]) if "feature_version" in d.files else None,
+        "tl_ids": str(d["tl_ids"]) if "tl_ids" in d.files else None,
+        "action_dim": int(d["action_dim"]) if "action_dim" in d.files else None,
     }
     if "episode_ids" in d.files:
         meta["episode_ids"] = np.asarray(d["episode_ids"], dtype=np.int64)

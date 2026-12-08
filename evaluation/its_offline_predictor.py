@@ -217,7 +217,8 @@ def _signal_phase_value(env, aid) -> float:
 
 def get_real_features(env, tl_ids, edge_map, num_local_edges: int,
                       queue_thresh_m: float = 10.0,
-                      c_per_agent: Optional[int] = None) -> np.ndarray:
+                      c_per_agent: Optional[int] = None,
+                      num_observed: Optional[int] = None) -> np.ndarray:
     """Extract per-TL features ``[dens, speed, queue, dist]`` per incoming edge.
 
     Returns a flat vector of shape ``(len(tl_ids) * 4 * num_local_edges,)``
@@ -229,7 +230,8 @@ def get_real_features(env, tl_ids, edge_map, num_local_edges: int,
       * no density-based lane sorting (token identity is fixed by network order);
       * variable-length intersections are zero-padded to ``num_local_edges``.
     """
-    M = int(getattr(env, "num_observed", 1))
+    M = int(num_observed if num_observed is not None
+            else getattr(env, "num_observed", 1))
     out = []
 
     for aid in tl_ids:
@@ -406,7 +408,9 @@ def _phase_policy_actions(env, obs, tl_ids, tl_ids_set, step, next_switch,
 def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
                          out_path: str, skip: int = 1, seed: int = 42,
                          phase: bool = False, tl_policy: str = "phase",
-                         min_green: int = 8, max_green: int = 20):
+                         min_green: int = 8, max_green: int = 20,
+                         num_observed: int = 1,
+                         num_local_edges_override: Optional[int] = None):
     """Collect trajectories and slice correct (X, Y) windows.
 
     P0-1 fix: we first store the full trajectory at a fixed frame interval
@@ -458,7 +462,8 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
 
         edge_map = _build_tl_edge_map(env, tl_ids)
         num_local_edges = int(
-            getattr(env, "num_local_edges", 0)
+            num_local_edges_override
+            or getattr(env, "num_local_edges", 0)
             or max(len(v) for v in edge_map.values())
         )
 
@@ -466,7 +471,8 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
         action_dim = len(tl_ids) + 1
         c_pa = 4 * num_local_edges + (1 if phase else 0)
         traj = [get_real_features(
-            env, tl_ids, edge_map, num_local_edges, c_per_agent=c_pa
+            env, tl_ids, edge_map, num_local_edges, c_per_agent=c_pa,
+            num_observed=num_observed,
         )]
         action_traj = [np.zeros(action_dim, dtype=np.float32)]
 
@@ -520,7 +526,8 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
             else:
                 action_traj.append(np.zeros(action_dim, dtype=np.float32))
             traj.append(get_real_features(
-                env, tl_ids, edge_map, num_local_edges, c_per_agent=c_pa
+                env, tl_ids, edge_map, num_local_edges, c_per_agent=c_pa,
+                num_observed=num_observed,
             ))
 
         traj_arr = np.stack(traj, axis=0).astype(np.float32)
@@ -601,6 +608,9 @@ def collect_windows_real(exp_config: str, episodes: int, L: int, H: int,
         C_per_agent=C_pa,
         frame_interval=skip,
         num_local_edges=num_local_edges,
+        num_observed=num_observed,
+        phase=int(bool(phase)),
+        feature_version="v2",
         tl_ids=",".join(tl_ids),
         action_dim=A_arr.shape[-1],
         seed=seed,
