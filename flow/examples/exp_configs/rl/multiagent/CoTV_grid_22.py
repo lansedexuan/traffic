@@ -99,7 +99,7 @@ for edge in top_edges:  # E->W
 # Integrate parameters for this module
 flow_params = dict(
     # name of the experiment
-    exp_tag="CoTV_1x6grid",
+    exp_tag="CoTV_2x2grid",
 
     # name of the flow environment the experiment is running on
     env_name=CoTV,
@@ -116,7 +116,7 @@ flow_params = dict(
         sim_step=1,
         render=False,
         #emission_path="{}output/CoTV_1x6grid".format(os.getcwd().split('flow')[0]),
-        emission_path=os.path.join(os.getcwd().split('flow')[0], "output", "CoTV_1x6grid"),
+        emission_path=os.path.join(os.getcwd().split('flow')[0], "output", "CoTV_2x2grid"),
     ),
 
     # environment related parameters (see flow.core.params.EnvParams)
