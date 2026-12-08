@@ -1,0 +1,27 @@
+# E0: CoTV baseline, 2x2 grid (extension after clean-SHA main table).
+id: E00
+name: cotv_baseline_2x2
+hypothesis: "CoTV baseline reproduces on a 2x2 grid; used as a fourth scenario for method-level generalization."
+scenario: CoTV_grid_22
+ray_name: CoTV_2x2grid
+seeds: [42, 43, 44]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+model:
+  predictor: none
+  integration: none
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "2x2 extension; not part of the 80f806d main table. Smoke first, then 3 seeds; completion/throughput gate."
