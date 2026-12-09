@@ -1,0 +1,39 @@
+# E27: duration-level TL actions (3/5/7/10 s) + training-time delay reward.
+# E26b kept the TTC gain (-43%) but still lost ATT/delay (+0.6%/+3.7%).
+# Here PPO is retrained with r_tl -= lambda * mean_waiting_time/10 on incoming
+# edges, i.e. a reward-level delay alignment (not a post-hoc mask).  The TTC
+# headroom from duration actions can absorb the efficiency/safety trade-off.
+id: E27
+name: cotv_duration_delay_1x1
+hypothesis: "Duration actions plus a training-time incoming-edge waiting-time penalty recover the delay loss of E26b and improve ATT or delay by >=3% vs CoTV, while keeping TTC/fuel within the gate."
+scenario: CoTV_grid
+ray_name: CoTV_1x1grid
+seeds: [42]
+num_steps: 150
+workers: 15
+env_vars:
+  USE_ITS: "0"
+  PFCC: "1"
+  PFCC_CKPT: "checkpoints/ga_acp_1x1_cf200_s42_e80.pt"
+  PFCC_PBRS: "0"
+  PFCC_LOOKAHEAD: "0"
+  PFCC_DEVICE: "cpu"
+  PFCC_REWARD_DELAY_LAMBDA: "0.05"
+  TL_ACTION_MODE: "duration"
+  TL_DURATIONS: "3,5,7,10"
+model:
+  predictor: none
+  integration: reward_delay
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "1-seed pilot. Gate: ATT or delay >=3% vs E00 s42 (48.66/7.75), others <=2% worse. lambda=0.05 (wait/10 scale); if delay improves but ATT worsens, adjust lambda once."

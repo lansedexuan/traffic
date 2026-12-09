@@ -125,6 +125,11 @@ flow_params = dict(
             "safety_device": True,  # 'True' needs emission path to save output file
             "cav_penetration_rate": 1,  # used for mixed-autonomy
             "total_veh": 70,  # 240 for 1x6 grid, 70 for 1x1 grid
+            # 2026-12-09 (I28): binary (CoTV default) or duration-level TL
+            # actions chosen from tl_durations.
+            "tl_action_mode": os.environ.get("TL_ACTION_MODE", "binary"),
+            "tl_durations": os.environ.get("TL_DURATIONS", "5,10,15,20"),
+            "tl_max_green": int(os.environ.get("TL_MAX_GREEN", "0")),
         },
     ),
 
@@ -264,6 +269,17 @@ def create_env_with_its(env_config):
             mpc_switch_frames=os.environ.get(
                 "PFCC_MPC_SWITCH_FRAMES", "0,3,6,9"
             ),
+            obs_aug=os.environ.get("PFCC_OBS_AUG", "0") == "1",
+            obs_aug_variable=os.environ.get(
+                "PFCC_OBS_AUG_VARIABLE", "queue"
+            ),
+            obs_aug_agg=os.environ.get("PFCC_OBS_AUG_AGG", "max"),
+            obs_aug_action=os.environ.get(
+                "PFCC_OBS_AUG_ACTION", "policy"
+            ),
+            reward_delay_lambda=float(
+                os.environ.get("PFCC_REWARD_DELAY_LAMBDA", "0.0")
+            ),
         )
 
     # 读取 rllib 注入的 worker 索引（local worker=0，远程=1,2,...）
@@ -336,6 +352,15 @@ finally:
 # 统一成 float32，避免 Gymnasium 的 dtype 检查问题
 obs_space_tl_base = _force_box_f32(obs_space_tl_base)
 obs_space_av      = _force_box_f32(obs_space_av)
+
+# E3-PredObs: PFCC wrapper appends H predicted values to each TL obs.
+# Keep the declared policy space in sync; dim is passed explicitly because
+# probing the wrapper would create an extra SUMO instance at import time.
+if USE_PFCC and os.environ.get("PFCC_OBS_AUG", "0") == "1":
+    _obs_aug_dim = int(os.environ.get("PFCC_OBS_AUG_DIM", "6"))
+    obs_space_tl_base = _concat_box(obs_space_tl_base, _obs_aug_dim)
+    print(f"[PFCC][obs_aug] TL obs space +{_obs_aug_dim} -> "
+          f"{obs_space_tl_base.shape[0]}")
 
 # 若启用 iTransformer，则“手工扩展” TL 观测空间：add_dim = ITS_H_USED * C_total
 if USE_ITS:

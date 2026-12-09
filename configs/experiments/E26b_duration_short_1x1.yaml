@@ -1,0 +1,32 @@
+# E26b: duration-level TL actions with shorter buckets (3/5/7/10 s), 1x1 pilot.
+# E26 (5/10/15/20 s) improved TTC by 39% but worsened ATT/delay by 1-7%:
+# long greens starve the cross direction.  This variant caps the green duration
+# to reduce cross-traffic delay while keeping the duration-level action space.
+id: E26b
+name: cotv_duration_short_1x1
+hypothesis: "Capping duration buckets at 10 s removes E26's cross-traffic starvation and improves ATT/delay by >=3% vs CoTV, while retaining the TTC benefit."
+scenario: CoTV_grid
+ray_name: CoTV_1x1grid
+seeds: [42]
+num_steps: 150
+workers: 15
+env_vars:
+  USE_ITS: "0"
+  TL_ACTION_MODE: "duration"
+  TL_DURATIONS: "3,5,7,10"
+model:
+  predictor: none
+  integration: duration_action
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "1-seed pilot after E26 (5/10/15/20) showed efficiency loss / TTC gain. Gate unchanged: ATT or delay >=3% vs E00 s42 (48.66/7.75), others <=2% worse."

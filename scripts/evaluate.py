@@ -405,10 +405,20 @@ def main() -> int:
 
     use_its = os.getenv("USE_ITS", "0") == "1"
     use_pfcc = os.getenv("PFCC", "0") == "1"
+    use_graph_obs = os.getenv("GRAPH_OBS", "0") == "1"
+    use_central_tl = os.getenv("CENTRAL_TL", "0") == "1"
+    use_ctde = os.getenv("CTDE", "0") == "1"
     if use_pfcc and use_its:
         raise RuntimeError("PFCC=1 and USE_ITS=1 are mutually exclusive")
+    if use_graph_obs and (use_pfcc or use_its):
+        raise RuntimeError("GRAPH_OBS=1 is exclusive with PFCC/USE_ITS")
+    if use_central_tl and (use_pfcc or use_its or use_graph_obs):
+        raise RuntimeError("CENTRAL_TL=1 is exclusive with other wrappers")
+    if use_ctde and (use_pfcc or use_its or use_graph_obs or use_central_tl):
+        raise RuntimeError("CTDE=1 is exclusive with other wrappers")
     print(f"[eval] USE_ITS={int(use_its)}, PFCC={int(use_pfcc)}, "
-          f"H_USED={os.getenv('ITS_H_USED', '3')}")
+          f"GRAPH_OBS={int(use_graph_obs)}, CENTRAL_TL={int(use_central_tl)}, "
+          f"CTDE={int(use_ctde)}, H_USED={os.getenv('ITS_H_USED', '3')}")
 
     def make_eval_env(seed: int):
         ep_dir = out_dir / f"seed_{seed}"
@@ -418,7 +428,37 @@ def main() -> int:
         sim.seed = int(seed)
         os.environ["SUMO_SEED"] = str(int(seed))
         base = create_env()
-        if use_pfcc:
+        if use_central_tl:
+            from cotvts.control.centralized_tl import CentralizedTLWrapper
+            env = CentralizedTLWrapper(
+                base,
+                max_tl=int(os.getenv("CENTRAL_MAX_TL", "10")),
+                n_features=int(os.getenv("CENTRAL_FEATURES", "25")),
+                completion_bonus=float(
+                    os.getenv("CENTRAL_COMPLETION_BONUS", "0.0")
+                ),
+                unserved_lambda=float(
+                    os.getenv("CENTRAL_UNSERVED_LAMBDA", "0.0")
+                ),
+                terminal_active_penalty=float(
+                    os.getenv("CENTRAL_TERMINAL_PENALTY", "0.0")
+                ),
+                obs_mode=os.getenv("CENTRAL_OBS_MODE", "canonical"),
+                raw_dim=int(os.getenv("CENTRAL_RAW_DIM", "64")),
+            )
+        elif use_ctde:
+            from cotvts.control.global_state import GlobalStateCTDEWrapper
+            env = GlobalStateCTDEWrapper(
+                base,
+                max_tl=int(os.getenv("CTDE_MAX_TL", "10")),
+            )
+        elif use_graph_obs:
+            from cotvts.control.graph_obs import GraphObsWrapper
+            env = GraphObsWrapper(
+                base,
+                n_features=int(os.getenv("GRAPH_OBS_DIM", "7")),
+            )
+        elif use_pfcc:
             from cotvts.control.pfcc_wrapper import PFCCWrapper
             ckpt = os.getenv("PFCC_CKPT", "").strip()
             if not ckpt:
@@ -461,6 +501,17 @@ def main() -> int:
                 mpc_plan_every=int(os.getenv("PFCC_MPC_PLAN_EVERY", "6")),
                 mpc_switch_frames=os.getenv(
                     "PFCC_MPC_SWITCH_FRAMES", "0,3,6,9"
+                ),
+                obs_aug=os.getenv("PFCC_OBS_AUG", "0") == "1",
+                obs_aug_variable=os.getenv(
+                    "PFCC_OBS_AUG_VARIABLE", "queue"
+                ),
+                obs_aug_agg=os.getenv("PFCC_OBS_AUG_AGG", "max"),
+                obs_aug_action=os.getenv(
+                    "PFCC_OBS_AUG_ACTION", "policy"
+                ),
+                reward_delay_lambda=float(
+                    os.getenv("PFCC_REWARD_DELAY_LAMBDA", "0.0")
                 ),
             )
         elif use_its:
@@ -561,6 +612,10 @@ def main() -> int:
                 tl_ids = set(str(t) for t in env.k.traffic_light.get_ids())
             except Exception:
                 tl_ids = set(k for k in obs if "center" in str(k))
+            if use_central_tl:
+                # The wrapper exposes one global TL agent instead of per-TL
+                # center* agents; map it to the tl policy explicitly.
+                tl_ids.add("tl_global")
 
             tl_timer = {aid: 0 for aid in tl_ids}
             half_cycle = max(1, int(args.cycle_seconds / 2.0))

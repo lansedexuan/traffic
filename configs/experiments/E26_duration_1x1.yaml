@@ -1,0 +1,33 @@
+# E26: duration-level TL action space (I28), 1x1 pilot.
+# CoTV's original TL action is a per-second binary switch request; min-green /
+# yellow dynamics make post-hoc masks ineffective.  Here the policy chooses a
+# green-duration bucket (5/10/15/20 s) and the environment switches to yellow
+# when elapsed >= target.  CAV actions stay continuous.  PPO is retrained.
+id: E26
+name: cotv_duration_1x1
+hypothesis: "Duration-level TL actions (5/10/15/20 s) reduce excessive switching and improve ATT/delay by >=3% over CoTV's binary per-second switch, without degrading TTC/throughput."
+scenario: CoTV_grid
+ray_name: CoTV_1x1grid
+seeds: [42]
+num_steps: 150
+workers: 15
+env_vars:
+  USE_ITS: "0"
+  TL_ACTION_MODE: "duration"
+  TL_DURATIONS: "5,10,15,20"
+model:
+  predictor: none
+  integration: duration_action
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "1-seed pilot. Gate: ATT or delay >=3% vs E00 seed42 (clean SHA: 48.66/7.75) with other main metrics <=2% worse; pass -> seeds 43/44. Duration buckets 5/10/15/20 s; yellow=3 s; no min-green wrapper."

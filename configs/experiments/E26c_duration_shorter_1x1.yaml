@@ -1,0 +1,33 @@
+# E26c: duration-level TL actions with even shorter buckets (3/4/5/6 s), 1x1.
+# E26b (3/5/7/10) kept the TTC gain (-43.5%) but still lost 3.7% delay.
+# This variant shortens the maximum green further to reduce cross-traffic
+# starvation; if delay falls to <=2% while TTC remains improved, it becomes the
+# safety-oriented control candidate.
+id: E26c
+name: cotv_duration_shorter_1x1
+hypothesis: "Capping duration buckets at 6 s reduces E26b's cross-traffic delay to <=2% above CoTV while retaining a >=3% TTC improvement."
+scenario: CoTV_grid
+ray_name: CoTV_1x1grid
+seeds: [42]
+num_steps: 150
+workers: 15
+env_vars:
+  USE_ITS: "0"
+  TL_ACTION_MODE: "duration"
+  TL_DURATIONS: "3,4,5,6"
+model:
+  predictor: none
+  integration: duration_action
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "1-seed pilot after E26b. Gate for a safety-oriented result: delay <=2% worse, ATT <=2% worse, TTC >=3% better, throughput/completion unchanged; otherwise run E26b 3 seeds as trade-off."

@@ -135,6 +135,10 @@ flow_params = dict(
             "safety_device": True,  # 'True' needs emission path to save output file
             "cav_penetration_rate": 1,  # used for mixed-autonomy
             "total_veh": 240,  # 240 for 1x6 grid, 70 for 1x1 grid
+            # 2026-12-09 (I28): duration-level TL action space (default binary).
+            "tl_action_mode": os.environ.get("TL_ACTION_MODE", "binary"),
+            "tl_durations": os.environ.get("TL_DURATIONS", "5,10,15,20"),
+            "tl_max_green": int(os.environ.get("TL_MAX_GREEN", "0")),
         },
     ),
 
@@ -265,7 +269,7 @@ create_env, env_name = make_create_env(params=flow_params, version=0)
 # ===================== RLlib 注册与策略空间声明 =====================
 import os
 import numpy as np
-from gymnasium.spaces import Box
+from gymnasium.spaces import Box, MultiDiscrete
 
 # 只在这里读 ITS 相关开关，用来决定“策略看到的 TL 观测空间”的维度
 USE_ITS = os.getenv("USE_ITS", "0") == "1"
@@ -318,6 +322,13 @@ finally:
 obs_space_tl_base = _force_box_f32(obs_space_tl_base)
 obs_space_av      = _force_box_f32(obs_space_av)
 
+# GraphCoord-CoTV: neighbour messages appended to each TL observation.
+if os.getenv("GRAPH_OBS", "0") == "1":
+    _graph_dim = int(os.getenv("GRAPH_OBS_DIM", "7"))
+    obs_space_tl_base = _concat_box(obs_space_tl_base, _graph_dim)
+    print(f"[GRAPH][obs_space] TL +{_graph_dim} -> "
+          f"{obs_space_tl_base.shape[0]}")
+
 
 # -------- B) 根据 USE_ITS + ITS_USE_AUG_OBS 决定 TL 最终观测空间 --------
 if USE_ITS and ITS_USE_AUG_OBS:
@@ -337,14 +348,145 @@ else:
     # 纯 CoTV 或 shadow 模式：RL 只看到原始 27 维 TL 观测
     obs_space_tl_eff = obs_space_tl_base
 
+# Per-training-seed CoTV baselines for warm-start (E37/E38).  "auto" resolves
+# from SEED so one config can cover seeds 42/43/44.
+_E00_WARM_CKPT = {
+    42: "artifacts/runs/E00__CoTV_grid_16__none__hna__s42__20261208-174055/checkpoint",
+    43: "artifacts/runs/E00__CoTV_grid_16__none__hna__s43__20261208-180234/checkpoint",
+    44: "artifacts/runs/E00__CoTV_grid_16__none__hna__s44__20261208-182737/checkpoint",
+}
+
+
+def _warm_ckpt(var, cav=False):
+    v = os.getenv(var, "").strip()
+    if v == "auto":
+        v = _E00_WARM_CKPT.get(int(os.getenv("SEED", "42")), "")
+        if cav and v:
+            v = os.path.join(v, "policies", "cav", "policy_state.pkl")
+    return v
+
+
+# CTDE: keep per-TL actors, append scene-level state for a centralized critic.
+CTDE = os.getenv("CTDE", "0") == "1"
+if CTDE:
+    if USE_ITS or os.getenv("GRAPH_OBS", "0") == "1" or \
+            os.getenv("CENTRAL_TL", "0") == "1":
+        raise ValueError("CTDE=1 is exclusive with USE_ITS/GRAPH_OBS/CENTRAL_TL")
+    _ctde_max_tl = int(os.getenv("CTDE_MAX_TL", "10"))
+    CTDE_GLOBAL_DIM = _ctde_max_tl * 7
+    obs_space_tl_eff = _concat_box(obs_space_tl_base, CTDE_GLOBAL_DIM)
+    print(f"[CTDE][obs_space] TL {obs_space_tl_base.shape[0]} + "
+          f"{CTDE_GLOBAL_DIM} -> {obs_space_tl_eff.shape[0]}")
+
+# Centralized TL actor: one global TL agent, padded canonical graph features.
+CENTRAL_TL = os.getenv("CENTRAL_TL", "0") == "1"
+if CENTRAL_TL:
+    _max_tl = int(os.getenv("CENTRAL_MAX_TL", "10"))
+    _nf = int(os.getenv("CENTRAL_FEATURES", "25"))
+    _obs_mode = os.getenv("CENTRAL_OBS_MODE", "canonical")
+    _per_tl = (int(os.getenv("CENTRAL_RAW_DIM", "64"))
+               if _obs_mode == "raw" else _nf)
+    _dim = _max_tl * _per_tl + _max_tl * _max_tl + _max_tl
+    obs_space_tl_eff = Box(
+        low=-np.inf, high=np.inf, shape=(_dim,), dtype=np.float32
+    )
+    act_space_tl = MultiDiscrete([2] * _max_tl)
+    print(f"[CENTRAL_TL] obs={_dim}, action=MultiDiscrete([2]*{_max_tl})")
+
 # -------- C) 最终给 RLlib 的策略空间与映射 --------
 POLICY_GRAPHS = {
     "cav": (None, obs_space_av,      act_space_av, {}),
     "tl":  (None, obs_space_tl_eff,  act_space_tl, {}),
 }
 
+if CENTRAL_TL and os.getenv("CENTRAL_BC", "0") == "1":
+    from ray.rllib.models import ModelCatalog
+    from cotvts.policies.central_bc_model import CentralBCModel
+    ModelCatalog.register_custom_model("central_bc", CentralBCModel)
+    _bc_ckpt = os.getenv("CENTRAL_BC_CKPT", "")
+    if not _bc_ckpt:
+        raise ValueError("CENTRAL_BC=1 requires CENTRAL_BC_CKPT")
+    POLICY_GRAPHS["tl"] = (
+        None, obs_space_tl_eff, act_space_tl,
+        {"model": {
+            "custom_model": "central_bc",
+            "custom_model_config": {
+                "ckpt": _bc_ckpt,
+                "input_dim": _dim,
+                "out_dim": _max_tl,
+                "hidden": 256,
+            },
+        }},
+    )
+    print(f"[CENTRAL_BC] warm-start TL policy from {_bc_ckpt}")
+
+if CTDE:
+    from ray.rllib.models import ModelCatalog
+    from cotvts.policies.ctde_model import (
+        CTDECentralCriticModel, CavWarmStartModel,
+    )
+    ModelCatalog.register_custom_model("ctde_tl", CTDECentralCriticModel)
+    ModelCatalog.register_custom_model("cav_cotv", CavWarmStartModel)
+    _ctde_ckpt = _warm_ckpt("CTDE_CKPT")
+    POLICY_GRAPHS["tl"] = (
+        None, obs_space_tl_eff, act_space_tl,
+        {"model": {
+            "custom_model": "ctde_tl",
+            "custom_model_config": {
+                "ckpt": _ctde_ckpt,
+                "base_dim": int(obs_space_tl_base.shape[0]),
+                "global_dim": CTDE_GLOBAL_DIM,
+                "hidden": 64,
+            },
+        }},
+    )
+    print(f"[CTDE] warm-start actor/critic from {_ctde_ckpt or 'scratch'}")
+    _cav_ckpt = _warm_ckpt("CTDE_CAV_CKPT", cav=True)
+    POLICY_GRAPHS["cav"] = (
+        None, obs_space_av, act_space_av,
+        {"model": {
+            "custom_model": "cav_cotv",
+            "custom_model_config": {"ckpt": _cav_ckpt, "hidden": 64},
+        }},
+    )
+    print(f"[CTDE] warm-start CAV from {_cav_ckpt or 'scratch'}")
+
+# E38 control: identical warm-start and iteration budget, but the critic sees
+# only the local CoTV observation (no global-state wrapper).  Custom models are
+# bit-exact with CoTV's default FC network for this config.
+CTDE_LOCAL_ONLY = os.getenv("CTDE_LOCAL_ONLY", "0") == "1"
+if CTDE_LOCAL_ONLY:
+    if CTDE or USE_ITS or os.getenv("GRAPH_OBS", "0") == "1" or \
+            os.getenv("CENTRAL_TL", "0") == "1":
+        raise ValueError(
+            "CTDE_LOCAL_ONLY=1 is exclusive with CTDE/USE_ITS/"
+            "GRAPH_OBS/CENTRAL_TL"
+        )
+    from ray.rllib.models import ModelCatalog
+    from cotvts.policies.ctde_model import CotvWarmStartModel
+    ModelCatalog.register_custom_model("cotv_warm", CotvWarmStartModel)
+    _tl_ckpt = _warm_ckpt("CTDE_CKPT")
+    _cav_ckpt = _warm_ckpt("CTDE_CAV_CKPT", cav=True)
+    POLICY_GRAPHS["tl"] = (
+        None, obs_space_tl_eff, act_space_tl,
+        {"model": {
+            "custom_model": "cotv_warm",
+            "custom_model_config": {"ckpt": _tl_ckpt, "hidden": 64},
+        }},
+    )
+    POLICY_GRAPHS["cav"] = (
+        None, obs_space_av, act_space_av,
+        {"model": {
+            "custom_model": "cotv_warm",
+            "custom_model_config": {"ckpt": _cav_ckpt, "hidden": 64},
+        }},
+    )
+    print(f"[E38] local-only warm-start TL={_tl_ckpt} CAV={_cav_ckpt}")
+
 def policy_mapping_fn(agent_id, episode=None, worker=None, **kwargs):
-    return 'tl' if 'center' in agent_id else 'cav'
+    if agent_id == "tl_global" or 'center' in agent_id:
+        return 'tl'
+    return 'cav'
 
 policies_to_train = ['cav', 'tl']
 

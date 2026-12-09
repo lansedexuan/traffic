@@ -1,0 +1,33 @@
+# E41: long green-duration buckets (10/15/20/30 s) on 1x6, 150 iter.
+# E28 used 3/4/5/6 s and failed (ATT +5.2%, delay +38%, TTC +239%), consistent
+# with over-switching: the learned policy switched every 3-6 s.  Longer
+# buckets keep the same duration action space (which produced the only control
+# positive, E26c on 1x1) but avoid forced frequent switching.
+id: E41
+name: cotv_duration_long_1x6
+hypothesis: "Longer duration buckets (10/15/20/30 s) reduce over-switching on 1x6 and improve delay/TTC at the equal 150-iteration budget."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+  TL_ACTION_MODE: "duration"
+  TL_DURATIONS: "10,15,20,30"
+model:
+  predictor: none
+  integration: duration_action_long
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "Equal-budget 1x6 pilot, no reward change. E00 s42 baseline: ATT 65.71, delay 8.86, TTC 64.75, throughput 1200, completion 240/240. Gate: throughput/completion preserved; ATT or delay >=3% better (others <=2% worse) or TTC >=3% better."

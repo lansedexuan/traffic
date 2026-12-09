@@ -315,11 +315,34 @@ def train_rllib(submodule, flags):
     # === 读取 ITS 相关开关 ===
     use_its = os.getenv("USE_ITS", "0") == "1"
     use_pfcc = os.getenv("PFCC", "0") == "1"
+    use_graph_obs = os.getenv("GRAPH_OBS", "0") == "1"
+    use_central_tl = os.getenv("CENTRAL_TL", "0") == "1"
+    use_ctde = os.getenv("CTDE", "0") == "1"
+    use_coop = os.getenv("COOP_REWARD", "0") == "1"
     use_aug_obs = os.getenv("ITS_USE_AUG_OBS", "1") == "1"   # 默认 1：按原来“拼接预测”模式
     if use_pfcc and use_its:
         raise RuntimeError(
             "PFCC=1 and USE_ITS=1 are mutually exclusive; PFCC wraps the "
             "plain CoTV env and uses its own frozen GA-ACP checkpoint."
+        )
+    if use_graph_obs and (use_pfcc or use_its):
+        raise RuntimeError(
+            "GRAPH_OBS=1 is exclusive with PFCC/USE_ITS in this pilot; "
+            "compose wrappers only after the graph-observation baseline."
+        )
+    if use_central_tl and (use_pfcc or use_its or use_graph_obs):
+        raise RuntimeError(
+            "CENTRAL_TL=1 is exclusive with PFCC/USE_ITS/GRAPH_OBS"
+        )
+    if use_ctde and (use_pfcc or use_its or use_graph_obs or use_central_tl):
+        raise RuntimeError(
+            "CTDE=1 is exclusive with PFCC/USE_ITS/GRAPH_OBS/CENTRAL_TL"
+        )
+    if use_coop and (use_pfcc or use_its or use_graph_obs
+                     or use_central_tl or use_ctde):
+        raise RuntimeError(
+            "COOP_REWARD=1 is exclusive with PFCC/USE_ITS/GRAPH_OBS/"
+            "CENTRAL_TL/CTDE"
         )
     if use_pfcc:
         rl_gamma = float(os.getenv("RL_GAMMA", "0.999"))
@@ -333,7 +356,67 @@ def train_rllib(submodule, flags):
     # === 注册环境 + 自动注入 ITSPredictorWrapper ===
     create_env, gym_name = make_create_env(params=flow_params)
 
-    if use_pfcc:
+    if use_central_tl:
+        def create_env_with_central(config=None):
+            base_env = create_env(config)
+            from cotvts.control.centralized_tl import CentralizedTLWrapper
+            env_wrapped = CentralizedTLWrapper(
+                base_env,
+                max_tl=int(os.getenv("CENTRAL_MAX_TL", "10")),
+                n_features=int(os.getenv("CENTRAL_FEATURES", "25")),
+                completion_bonus=float(
+                    os.getenv("CENTRAL_COMPLETION_BONUS", "0.0")
+                ),
+                unserved_lambda=float(
+                    os.getenv("CENTRAL_UNSERVED_LAMBDA", "0.0")
+                ),
+                terminal_active_penalty=float(
+                    os.getenv("CENTRAL_TERMINAL_PENALTY", "0.0")
+                ),
+                obs_mode=os.getenv("CENTRAL_OBS_MODE", "canonical"),
+                raw_dim=int(os.getenv("CENTRAL_RAW_DIM", "64")),
+            )
+            print(f"[CENTRAL_TL] wrapped env {gym_name}")
+            return env_wrapped
+
+        register_env(gym_name, create_env_with_central)
+    elif use_ctde:
+        def create_env_with_ctde(config=None):
+            base_env = create_env(config)
+            from cotvts.control.global_state import GlobalStateCTDEWrapper
+            env_wrapped = GlobalStateCTDEWrapper(
+                base_env,
+                max_tl=int(os.getenv("CTDE_MAX_TL", "10")),
+            )
+            print(f"[CTDE] wrapped env {gym_name}; "
+                  f"obs_tl={env_wrapped.observation_space_tl.shape[0]}")
+            return env_wrapped
+
+        register_env(gym_name, create_env_with_ctde)
+    elif use_coop:
+        def create_env_with_coop(config=None):
+            base_env = create_env(config)
+            from cotvts.control.coop_reward import CooperativeRewardWrapper
+            env_wrapped = CooperativeRewardWrapper(
+                base_env,
+                lambda_=float(os.getenv("COOP_LAMBDA", "0.5")),
+            )
+            print(f"[COOP] wrapped env {gym_name}; "
+                  f"lambda={env_wrapped.lambda_}")
+            return env_wrapped
+
+        register_env(gym_name, create_env_with_coop)
+    elif use_graph_obs:
+        def create_env_with_graph(config=None):
+            base_env = create_env(config)
+            from cotvts.control.graph_obs import GraphObsWrapper
+            n_feat = int(os.getenv("GRAPH_OBS_DIM", "7"))
+            env_wrapped = GraphObsWrapper(base_env, n_features=n_feat)
+            print(f"[GRAPH] wrapped env {gym_name}; neighbour features={n_feat}")
+            return env_wrapped
+
+        register_env(gym_name, create_env_with_graph)
+    elif use_pfcc:
         def create_env_with_pfcc(config=None):
             base_env = create_env(config)
             from cotvts.control.pfcc_wrapper import PFCCWrapper
@@ -519,8 +602,33 @@ def train_rllib(submodule, flags):
     tuner.fit()
 
 
+def _guard_formal_training(flags) -> None:
+    """Refuse raw long runs; formal training must go through run_experiment.
+
+    ``scripts/run_experiment.py`` sets RAY_EXPERIMENT_NAME (and this guard also
+    accepts COTVS_RUN_ID).  Direct invocations with --num_steps > 1 are almost
+    always a mistake: they lack run_id, config/git snapshots, registry and the
+    progress window.  One-iteration smokes stay allowed.
+    """
+    if int(getattr(flags, "num_steps", 0)) <= 1:
+        return
+    if (os.environ.get("RAY_EXPERIMENT_NAME")
+            or os.environ.get("COTVS_RUN_ID")
+            or os.environ.get("COTVTS_ALLOW_RAW_TRAIN") == "1"):
+        return
+    raise SystemExit(
+        "Refusing raw long training (num_steps={}). Formal runs must use:\n"
+        "  scripts/launch_training.sh configs/experiments/<id>.yaml <seed...>\n"
+        "Raw `python flow/examples/train_ppo1.py ... --num_steps N` is only "
+        "for 1-iteration smoke tests.\n"
+        "For an intentional debug run set COTVTS_ALLOW_RAW_TRAIN=1."
+        .format(flags.num_steps)
+    )
+
+
 def main(args):
     flags = parse_args(args)
+    _guard_formal_training(flags)
 
     module = __import__("exp_configs.rl.singleagent", fromlist=[flags.exp_config])
     module_ma = __import__("exp_configs.rl.multiagent", fromlist=[flags.exp_config])

@@ -241,6 +241,39 @@ class CoTV(MultiTrafficLightGridPOEnv):
         self.num_local_edges = env_params.additional_params.get("num_local_edges", 4)
         self.target_speed = env_params.additional_params.get("target_velocity", 15)
 
+        # 2026-12-09 (I28): optional duration-level TL action space.
+        # binary: Discrete(2), per-step switch request (original CoTV).
+        # duration: Discrete(K), choose green duration from tl_durations.
+        self.tl_action_mode = str(
+            env_params.additional_params.get("tl_action_mode", "binary")
+        ).strip().lower()
+        if self.tl_action_mode not in {
+            "binary", "duration", "duration_global"
+        }:
+            raise ValueError(
+                f"unknown tl_action_mode={self.tl_action_mode}"
+            )
+        _durs = env_params.additional_params.get(
+            "tl_durations", "5,10,15,20"
+        )
+        if isinstance(_durs, str):
+            self.tl_durations = tuple(
+                int(x) for x in _durs.split(",") if str(x).strip()
+            )
+        else:
+            self.tl_durations = tuple(int(x) for x in _durs)
+        if not self.tl_durations or min(self.tl_durations) <= 0:
+            raise ValueError(f"invalid tl_durations={self.tl_durations}")
+        # Optional hard max-green safety cap for binary mode (0 = off).
+        self.tl_max_green = int(
+            env_params.additional_params.get("tl_max_green", 0)
+        )
+        n_tl = len(self.network.node_mapping)
+        self._green_elapsed = [0.0] * n_tl
+        self._green_target = [
+            float(self.tl_durations[min(1, len(self.tl_durations) - 1)])
+        ] * n_tl
+
         # individual veh info {veh_id: [speed, accel, dis, edge]} from real observation space
         self.vehs_edges = {i: {} for i in self.k.network.get_edge_list()}  # vehs list for all edges in the network
 
@@ -268,6 +301,12 @@ class CoTV(MultiTrafficLightGridPOEnv):
 
     @property
     def action_space_tl(self):
+        if getattr(self, "tl_action_mode", "binary") in {
+            "duration", "duration_global"
+        }:
+            return Discrete(len(getattr(
+                self, "tl_durations", (5, 10, 15, 20)
+            )))
         return Discrete(2)
 
     @property
@@ -668,11 +707,35 @@ class CoTV(MultiTrafficLightGridPOEnv):
 
         return reward
 
+    def _request_switch(self, i):
+        """Enter yellow; the actual green switch completes after switch_time."""
+        if self.direction[i] == 0:
+            self.k.traffic_light.set_state(
+                node_id='center{}'.format(i), state='yryr')
+        else:
+            self.k.traffic_light.set_state(
+                node_id='center{}'.format(i), state='ryry')
+        self.last_change[i] = 0.0
+        self.direction[i] = not self.direction[i]
+        self.currently_yellow[i] = 1
+
     def _apply_rl_actions(self, rl_actions):
+        mode = getattr(self, "tl_action_mode", "binary")
+        duration_mode = mode in {"duration", "duration_global"}
+        global_a = None
+        if mode == "duration_global":
+            vals = []
+            for k, a in rl_actions.items():
+                if "center" in k:
+                    vals.append(int(np.asarray(a).ravel()[0]))
+            if vals:
+                global_a = int(round(float(np.mean(vals))))
+                global_a = max(
+                    0, min(global_a, len(self.tl_durations) - 1)
+                )
         for rl_id, rl_action in rl_actions.items():
             if "center" in rl_id:  # TL
                 i = int(rl_id.split("center")[ID_IDX])
-                action = rl_action > 0.0
 
                 if self.currently_yellow[i] == 1:  # currently yellow
                     self.last_change[i] += self.sim_step
@@ -686,18 +749,32 @@ class CoTV(MultiTrafficLightGridPOEnv):
                             self.k.traffic_light.set_state(
                                 node_id='center{}'.format(i), state='rGrG')
                         self.currently_yellow[i] = 0
+                        self._green_elapsed[i] = 0.0
+                    continue
+
+                if duration_mode:
+                    # Action index selects a green duration bucket; the
+                    # environment switches to yellow once elapsed >= target.
+                    # duration_global uses the per-step consensus of all TL
+                    # actions so all intersections share one green duration.
+                    if global_a is not None:
+                        a = global_a
+                    else:
+                        a = int(np.asarray(rl_action).ravel()[0])
+                        a = max(0, min(a, len(self.tl_durations) - 1))
+                    self._green_target[i] = float(self.tl_durations[a])
+                    self._green_elapsed[i] += self.sim_step
+                    if self._green_elapsed[i] >= self._green_target[i]:
+                        self._request_switch(i)
                 else:
-                    #if action.any():
-                    if bool(np.asarray(action).any()):
-                        if self.direction[i] == 0:
-                            self.k.traffic_light.set_state(
-                                node_id='center{}'.format(i), state='yryr')
-                        else:
-                            self.k.traffic_light.set_state(
-                                node_id='center{}'.format(i), state='ryry')
-                        self.last_change[i] = 0.0
-                        self.direction[i] = not self.direction[i]  # direction-GrGr:0; yryr :1
-                        self.currently_yellow[i] = 1
+                    self._green_elapsed[i] += self.sim_step
+                    action = rl_action > 0.0
+                    force_cap = (
+                        getattr(self, "tl_max_green", 0) > 0
+                        and self._green_elapsed[i] >= self.tl_max_green
+                    )
+                    if bool(np.asarray(action).any()) or force_cap:
+                        self._request_switch(i)
             else:
                 self.k.vehicle.apply_acceleration(rl_id, rl_actions[rl_id])
 
@@ -712,6 +789,12 @@ class CoTV(MultiTrafficLightGridPOEnv):
         self.vehs_edges = {i: {} for i in self.k.network.get_edge_list()}
         self.veh_type_set = [1] * self.cav_num + [0] * (self.total_veh - self.cav_num)
         self.veh_type = {}
+        n_tl = len(self.network.node_mapping)
+        _tl_durs = getattr(self, "tl_durations", (5, 10, 15, 20))
+        self._green_elapsed = [0.0] * n_tl
+        self._green_target = [
+            float(_tl_durs[min(1, len(_tl_durs) - 1)])
+        ] * n_tl
         return super().reset()
 
     def additional_command(self):
@@ -1270,6 +1353,12 @@ class CoTVNOCoord(MultiTrafficLightGridPOEnv):
         self.vehs_edges = {i: {} for i in self.k.network.get_edge_list()}
         self.veh_type_set = [1] * self.cav_num + [0] * (self.total_veh - self.cav_num)
         self.veh_type = {}
+        n_tl = len(self.network.node_mapping)
+        _tl_durs = getattr(self, "tl_durations", (5, 10, 15, 20))
+        self._green_elapsed = [0.0] * n_tl
+        self._green_target = [
+            float(_tl_durs[min(1, len(_tl_durs) - 1)])
+        ] * n_tl
         return super().reset()
 
     def additional_command(self):

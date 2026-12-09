@@ -1,0 +1,35 @@
+# E38: local-only warm-start control for E37.
+# Identical warm-start (CoTV TL + CAV weights), identical 150-iteration
+# budget, identical custom-model implementation, but the TL critic sees only
+# the local 27-dim observation (no GlobalStateCTDEWrapper).  Difference vs E37
+# is exactly the centralized critic's information set, so this isolates
+# "extra 150 iterations" from "centralized critic".
+id: E38
+name: cotv_local_warmstart_control_1x6
+hypothesis: "Without global critic state, the same warm-start and 150 iterations do not reproduce E37's ATT/delay/TTC gains."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+  CTDE_LOCAL_ONLY: "1"
+  CTDE_CKPT: "artifacts/runs/E00__CoTV_grid_16__none__hna__s42__20261208-174055/checkpoint"
+  CTDE_CAV_CKPT: "artifacts/runs/E00__CoTV_grid_16__none__hna__s42__20261208-174055/checkpoint/policies/cav/policy_state.pkl"
+model:
+  predictor: none
+  integration: cotv_local_control
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "E37 control. Gate: if this run matches E37's gains, E37 is extra-training, not CTDE; if it stays near E00, E37's gain is attributable to the centralized critic."

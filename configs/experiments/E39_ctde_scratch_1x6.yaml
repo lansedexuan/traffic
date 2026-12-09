@@ -1,0 +1,33 @@
+# E39: MAPPO-style CTDE trained from scratch, equal 150-iteration budget.
+# Keeps CoTV's per-TL actor (local 27-dim obs, Discrete(2), shared policy) and
+# replaces only the value baseline with a centralized critic on a 70-dim
+# scene summary.  Unlike E37, there is NO warm-start and NO extra iterations,
+# so the comparison against E00 (150 iter from scratch) is budget-equal.
+id: E39
+name: cotv_ctde_scratch_1x6
+hypothesis: "At equal 150-iteration budget, a centralized global-state critic improves 1x6 coordination over CoTV's local critic without changing the actor's observation/action space."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+  CTDE: "1"
+  CTDE_MAX_TL: "10"
+model:
+  predictor: none
+  integration: ctde_critic_scratch
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "Equal-budget hero test: 150 iter from scratch, no warm-start. Compare with E00 s42 1x6 (ATT 65.71, delay 8.86, TTC 64.75, throughput 1200, completion 240/240). Gate: throughput/completion unchanged; ATT or delay >=3% better (others <=2% worse) or TTC >=3% better."

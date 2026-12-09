@@ -1,0 +1,35 @@
+# E34: CentralizedTL + completion bonus + unserved-demand penalty (1x6).
+# E32/E33 centralized actors completed only 204/240 vehicles: pressure reward
+# cannot see demand that never enters, so the policy trades throughput for
+# pressure.  Add a dense penalty on (total_veh - active - arrived).
+id: E34
+name: cotv_central_tl_unserved_1x6
+hypothesis: "Penalising unserved demand restores 240/240 throughput in the centralized TL actor; only then are its ATT/delay/TTC comparable to CoTV."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+  CENTRAL_TL: "1"
+  CENTRAL_MAX_TL: "10"
+  CENTRAL_FEATURES: "8"
+  CENTRAL_COMPLETION_BONUS: "0.05"
+  CENTRAL_UNSERVED_LAMBDA: "0.5"
+model:
+  predictor: none
+  integration: central_tl
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "1-seed reward-fix pilot. Gate: throughput 1200 and completion 240/240 are entrance criteria; then TTC/ATT/delay vs E00 s42 (65.71/8.86/64.75). If still 204/240, centralized actor is not viable under this reward and the multi-scene control line closes."

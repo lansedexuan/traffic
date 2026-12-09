@@ -1,0 +1,33 @@
+# E40: cooperative pressure reward, 1x6, equal 150-iteration budget.
+# CoTV's per-TL pressure reward lets a TL push congestion downstream.  This
+# wrapper keeps observation/action/dynamics exactly CoTV and blends each TL
+# reward with the network mean: r_i' = (1-lambda) r_i + lambda * mean_j r_j.
+# No extra iterations, no warm-start, no architecture change.
+id: E40
+name: cotv_coop_pressure_1x6
+hypothesis: "A cooperative network-mean pressure reward improves 1x6 coordination at the equal 150-iteration budget without changing the actor."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+  COOP_REWARD: "1"
+  COOP_LAMBDA: "0.5"
+model:
+  predictor: none
+  integration: coop_pressure_reward
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "Equal-budget 1x6 pilot. Baseline E00 s42: ATT 65.71, delay 8.86, TTC 64.75, throughput 1200, completion 240/240. Gate unchanged: throughput/completion preserved; ATT or delay >=3% better (others <=2% worse) or TTC >=3% better."

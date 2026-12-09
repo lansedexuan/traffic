@@ -241,6 +241,10 @@ def main() -> int:
     p.add_argument("--H", type=int, default=6)
     p.add_argument("--skip", type=int, default=2)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--num-observed", type=int, default=0,
+                   help="vehicles per edge used for features (0 = env default)")
+    p.add_argument("--num-local-edges", type=int, default=0,
+                   help="edges per TL override (0 = env/max)")
     p.add_argument("--tl-mode", choices=["random", "all"], default="random",
                    help="random: one TL pair per episode (1x1 protocol); "
                         "all: hold/switch pair for every TL at the anchor "
@@ -329,11 +333,16 @@ def main() -> int:
         tl_ids = [str(t) for t in mod._resolve_tl_ids(env, obs)]
         tl_set = set(tl_ids)
         edge_map = mod._build_tl_edge_map(env, tl_ids)
-        n_edges = int(getattr(env, "num_local_edges", 0)
-                      or max(len(v) for v in edge_map.values()))
+        n_edges = int(
+            args.num_local_edges
+            or getattr(env, "num_local_edges", 0)
+            or max(len(v) for v in edge_map.values())
+        )
         c_pa = 4 * n_edges + 1
         n_actions = len(tl_ids) + 1
-        num_observed = int(getattr(env, "num_observed", 1))
+        num_observed = int(
+            args.num_observed or getattr(env, "num_observed", 1)
+        )
         horizon = int(getattr(env.env_params, "horizon", 720))
         max_frames = horizon // max(1, args.skip) + 2
         api = env.k.simulation.kernel_api

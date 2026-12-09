@@ -1,0 +1,32 @@
+# E30: centralized duration on 1x6 - all TL actions are consensus-averaged
+# to one green-duration bucket and applied to every intersection.  E28 failed
+# because six independent duration policies did not coordinate (ATT +5.2%,
+# delay +38%, TTC +239%); this mode reduces the effective action dimension.
+id: E30
+name: cotv_duration_global_1x6
+hypothesis: "Consensus/global duration (3/4/5/6 s) fixes E28's multi-intersection coordination failure and improves TTC >=3% with ATT/delay within 2% on 1x6."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+  TL_ACTION_MODE: "duration_global"
+  TL_DURATIONS: "3,4,5,6"
+model:
+  predictor: none
+  integration: duration_global
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "1-seed pilot. Baseline E00 1x6 s42 clean: ATT 65.71, delay 8.86, TTC<3 64.75 (3-seed 65.96/9.11/71.47). Gate: TTC >=3% better, ATT/delay <=2% worse, fuel/CO2 <=2% worse, throughput/completion unchanged."

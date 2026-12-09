@@ -1,0 +1,42 @@
+# E25: training-time prediction augmentation (E3-PredObs), 1x1 pilot.
+# Frozen GA-ACP predicts H=6 future queue values from the current history;
+# those predictions are appended to each TL observation and PPO is retrained.
+# This is NOT a post-hoc wrapper: the policy's information set changes, so PPO
+# can learn to act on the forecast.  Queue calibration is disabled (raw) because
+# residual shrinkage can zero out the queue channel and hide action effects.
+id: E25
+name: cotv_predobs_1x1
+hypothesis: "Appending frozen GA-ACP future queue predictions to the TL observation (training-time prediction integration) yields >3% ATT or delay improvement over CoTV, unlike post-hoc wrappers."
+scenario: CoTV_grid
+ray_name: CoTV_1x1grid
+seeds: [42]
+num_steps: 150
+workers: 15
+env_vars:
+  USE_ITS: "0"
+  PFCC: "1"
+  PFCC_CKPT: "checkpoints/ga_acp_1x1_cf200_s42_e80.pt"
+  PFCC_OBS_AUG: "1"
+  PFCC_OBS_AUG_DIM: "6"
+  PFCC_OBS_AUG_VARIABLE: "queue"
+  PFCC_OBS_AUG_AGG: "max"
+  PFCC_QUEUE_CALIB: "raw"
+  PFCC_LOOKAHEAD: "0"
+  PFCC_PBRS: "0"
+  PFCC_DEVICE: "cpu"
+model:
+  predictor: ga_acp_cf200
+  integration: predobs
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "1-seed pilot. Gate: ATT or delay >=3% vs E00 seed42 (clean SHA: 48.66/7.75) with other main metrics <=2% worse; pass -> seeds 43/44. Raw queue calibration is mandatory for control use (docs/22)."

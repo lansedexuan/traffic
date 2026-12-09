@@ -12,6 +12,11 @@ Env vars consumed by ``train_ppo1.py``:
   PFCC_HISTORY=24
   PFCC_PHI_MODE=reference|cf_action_value
   PFCC_PHI_MAX_COMBOS=64
+
+  # 2026-12-09: training-time prediction augmentation (E3-PredObs).
+  PFCC_OBS_AUG=0|1
+  PFCC_OBS_AUG_VARIABLE=queue
+  PFCC_OBS_AUG_AGG=max
 """
 from __future__ import annotations
 
@@ -20,6 +25,7 @@ from collections import deque
 from typing import Optional
 
 import numpy as np
+from gymnasium.spaces import Box
 from ray.rllib.env import MultiAgentEnv
 
 from .features import (
@@ -77,6 +83,11 @@ class PFCCWrapper(MultiAgentEnv):
         mpc_risk_lambda: float = 0.0,
         mpc_plan_every: int = 6,
         mpc_switch_frames: str = "0,3,6,9",
+        obs_aug: bool = False,
+        obs_aug_variable: str = "queue",
+        obs_aug_agg: str = "max",
+        obs_aug_action: str = "policy",
+        reward_delay_lambda: float = 0.0,
     ):
         object.__setattr__(self, "env", env)
         super().__init__()
@@ -192,6 +203,22 @@ class PFCCWrapper(MultiAgentEnv):
             num_observed if num_observed is not None
             else getattr(env, "num_observed", 1)
         )
+        self.obs_aug = bool(obs_aug)
+        self.obs_aug_variable = str(obs_aug_variable).strip().lower()
+        self.obs_aug_agg = str(obs_aug_agg).strip().lower()
+        self.obs_aug_action = str(obs_aug_action).strip().lower()
+        if self.obs_aug and self.obs_aug_variable not in {
+            "queue", "density", "speed", "dist"
+        }:
+            raise ValueError(
+                f"unknown PFCC_OBS_AUG_VARIABLE={self.obs_aug_variable}"
+            )
+        if self.obs_aug_action not in {"policy", "reference"}:
+            raise ValueError(
+                f"unknown PFCC_OBS_AUG_ACTION={self.obs_aug_action}"
+            )
+        self._obs_aug_cache: Optional[np.ndarray] = None
+        self.reward_delay_lambda = float(reward_delay_lambda)
 
     def __getattr__(self, name):
         if name == "env":
@@ -201,6 +228,27 @@ class PFCCWrapper(MultiAgentEnv):
     @property
     def unwrapped(self):
         return getattr(self.env, "unwrapped", self.env)
+
+    @property
+    def observation_space_tl(self):
+        base = self.env.observation_space_tl
+        if not self.obs_aug:
+            return base
+        n_aug = int(self.runtime.config.horizon)
+        base_shape = tuple(getattr(base, "shape", ()))
+        base_low = np.broadcast_to(
+            np.asarray(base.low, dtype=np.float32), base_shape
+        ).ravel()
+        base_high = np.broadcast_to(
+            np.asarray(base.high, dtype=np.float32), base_shape
+        ).ravel()
+        low = np.concatenate(
+            [base_low, np.full(n_aug, -np.inf, dtype=np.float32)]
+        )
+        high = np.concatenate(
+            [base_high, np.full(n_aug, np.inf, dtype=np.float32)]
+        )
+        return Box(low=low, high=high, dtype=np.float32)
 
     def _init_state(self, obs) -> None:
         self._aids = resolve_tl_ids(self.env, obs)
@@ -321,6 +369,43 @@ class PFCCWrapper(MultiAgentEnv):
                 [self._hist[aid][t] for aid in self._aids]
             ))
         return np.stack(rows, axis=0).astype(np.float32)
+
+    def _compute_obs_aug(self, action_dict) -> np.ndarray:
+        """Predict future queue/density/speed series for obs augmentation.
+
+        Returns ``[H, n_tl]`` (one value per horizon and TL), scaled by 1/10
+        so it stays in the same order of magnitude as the base features.
+        """
+        hist = self._history_matrix()
+        h = int(self.runtime.config.horizon)
+        acts = np.zeros(
+            (1, h, int(self.runtime.config.n_actions)), dtype=np.float32
+        )
+        if self.obs_aug_action == "policy":
+            vec = self._action_vector(action_dict)
+            acts[0, 0, :] = vec
+        # The CF predictor was trained with CAV acceleration fixed at zero.
+        acts[:, :, -1] = 0.0
+        mean, _ = self.runtime.predict(hist[None], acts)
+        series = self.runtime._variable_series(
+            mean, self.obs_aug_variable, queue_agg=self.obs_aug_agg
+        )[0]  # [H, n_tl]
+        return (series / 10.0).astype(np.float32)
+
+    def _augment_obs(self, obs):
+        if not self.obs_aug or self._obs_aug_cache is None:
+            return obs
+        if not isinstance(obs, dict):
+            return obs
+        out = dict(obs)
+        for i, aid in enumerate(self._aids):
+            if aid not in out:
+                continue
+            base = np.asarray(out[aid], dtype=np.float32).ravel()
+            out[aid] = np.concatenate(
+                [base, self._obs_aug_cache[:, i]]
+            ).astype(np.float32)
+        return out
 
     def _action_vector(self, action_dict) -> np.ndarray:
         tl_set = set(self._aids)
@@ -468,6 +553,13 @@ class PFCCWrapper(MultiAgentEnv):
         ret = self.env.reset(**kwargs)
         obs = ret[0] if isinstance(ret, tuple) else ret
         self._init_state(obs)
+        if self.obs_aug:
+            self._obs_aug_cache = self._compute_obs_aug({})
+            obs = self._augment_obs(obs)
+            if isinstance(ret, tuple):
+                ret = (obs,) + tuple(ret[1:])
+            else:
+                ret = obs
         return ret
 
     def get_stats(self) -> dict:
@@ -605,6 +697,33 @@ class PFCCWrapper(MultiAgentEnv):
         unpacked, n_out = _unpack_step(ret)
         obs, rewards, terminateds, truncateds, infos = unpacked
 
+        if self.reward_delay_lambda > 0:
+            # Training-time reward alignment: penalise mean waiting time on
+            # each TL's incoming edges.  This changes the learned objective,
+            # unlike a post-hoc action mask; PPO still stores the executed
+            # action/reward pair, so policy gradients remain valid.
+            for aid in self._aids:
+                if not isinstance(rewards, dict) or aid not in rewards:
+                    continue
+                waits = []
+                for edge in self._edge_map.get(aid, []):
+                    try:
+                        vids = self.env.k.vehicle.get_ids_by_edge(edge)
+                    except Exception:
+                        vids = []
+                    for vid in vids:
+                        try:
+                            waits.append(float(
+                                self.env.k.vehicle.get_waiting_time(vid)
+                            ))
+                        except Exception:
+                            pass
+                if waits:
+                    rewards[aid] = float(rewards[aid]) - (
+                        self.reward_delay_lambda
+                        * float(np.mean(waits)) / 10.0
+                    )
+
         self._step_count += 1
         update_frame = (self._step_count % self.frame_skip == 0)
         if update_frame:
@@ -612,6 +731,8 @@ class PFCCWrapper(MultiAgentEnv):
             cpa = self._c_per_agent
             for i, aid in enumerate(self._aids):
                 self._hist[aid].append(feat[i * cpa:(i + 1) * cpa].copy())
+            if self.obs_aug:
+                self._obs_aug_cache = self._compute_obs_aug(action_dict)
 
         if self.pbrs and update_frame:
             hist_next = self._history_matrix()
@@ -642,6 +763,8 @@ class PFCCWrapper(MultiAgentEnv):
                         gamma_eff * phi_next - float(phi_before[i])
                     )
 
+        if self.obs_aug:
+            obs = self._augment_obs(obs)
         if n_out == 5:
             return obs, rewards, terminateds, truncateds, infos
         return obs, rewards, terminateds, infos

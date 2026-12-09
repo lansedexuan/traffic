@@ -1,0 +1,38 @@
+# E37: MAPPO-style CTDE on 1x6.
+# Keep CoTV's per-TL actors (local obs, Discrete(2), shared policy) and replace
+# the local value function with a centralized critic that sees a scene-level
+# summary.  Actor, local critic and CAV policy are warm-started from the E00
+# s42 1x6 checkpoint; the critic's global columns start at zero, so the initial
+# value equals CoTV's and training learns whether global state helps.  Both
+# policies remain trainable, so this is "continue CoTV training with a
+# centralized TL critic", not a frozen-CAV ablation.
+id: E37
+name: cotv_ctde_critic_1x6
+hypothesis: "A centralized global-state critic improves TL coordination beyond CoTV without changing the per-TL actor/action space."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+  CTDE: "1"
+  CTDE_MAX_TL: "10"
+  CTDE_CKPT: "artifacts/runs/E00__CoTV_grid_16__none__hna__s42__20261208-174055/checkpoint"
+  CTDE_CAV_CKPT: "artifacts/runs/E00__CoTV_grid_16__none__hna__s42__20261208-174055/checkpoint/policies/cav/policy_state.pkl"
+model:
+  predictor: none
+  integration: ctde_critic
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "Actor warm-started from E00 s42; critic = local value + zero-padded global columns. Entrance criteria: throughput 1200 / completion 240/240; then ATT or delay >=3% better (others <=2% worse) or TTC >=3% better (ATT/delay <=2% worse)."

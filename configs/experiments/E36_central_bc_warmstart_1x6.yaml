@@ -1,0 +1,41 @@
+# E36: PPO warm-start from raw-observation centralized BC actor (1x6).
+# BC (30 episodes, raw per-TL obs padded to 64, pos_weight=2) reaches 95.9%
+# action accuracy and closed-loop throughput 1191/1200 but worse ATT/delay/TTC.
+# This run initializes PPO from the BC weights (not random) and fine-tunes with
+# pressure + completion/unserved terms to see whether RL can improve on the
+# near-baseline BC actor without collapsing throughput.
+id: E36
+name: cotv_central_bc_warmstart_1x6
+hypothesis: "PPO fine-tuning from the BC warm-start improves the centralized actor beyond BC/CoTV while retaining throughput."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+  CENTRAL_TL: "1"
+  CENTRAL_BC: "1"
+  CENTRAL_BC_CKPT: "checkpoints/bc_central_1x6_raw30_s42.pt"
+  CENTRAL_OBS_MODE: "raw"
+  CENTRAL_RAW_DIM: "64"
+  CENTRAL_MAX_TL: "10"
+  CENTRAL_FEATURES: "25"
+  CENTRAL_COMPLETION_BONUS: "0.05"
+  CENTRAL_UNSERVED_LAMBDA: "0.5"
+model:
+  predictor: none
+  integration: central_bc_warmstart
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "1-seed warm-start pilot. Entrance criteria: throughput 1200 / completion 240/240 before comparing ATT/delay/TTC vs E00 s42 (65.71/8.86/64.75)."

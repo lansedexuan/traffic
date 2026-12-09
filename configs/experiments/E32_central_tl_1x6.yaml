@@ -1,0 +1,35 @@
+# E32: CentralizedTLWrapper on 1x6 (option 2 architecture).
+# One global TL agent controls up to MAX_TL intersections with a joint
+# MultiDiscrete([2]*MAX_TL) binary-switch action.  Its observation is a
+# scene-independent canonical graph tensor: per-TL [pressure, queue, density,
+# speed, distance, phase, yellow, green] (padded to MAX_TL), adjacency and
+# node mask.  The same policy shape works for 1x1/1x6/Dublin (<=10 TL).
+id: E32
+name: cotv_central_tl_1x6
+hypothesis: "A centralized joint TL actor with canonical graph features coordinates 1x6 intersections better than independent CoTV policies, improving TTC/ATT without degrading fuel/CO2 by >2%."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+  CENTRAL_TL: "1"
+  CENTRAL_MAX_TL: "10"
+  CENTRAL_FEATURES: "8"
+model:
+  predictor: none
+  integration: central_tl
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "1-seed architecture pilot. Baseline E00 1x6 s42 clean: ATT 65.71, delay 8.86, TTC<3 64.75 (3-seed 65.96/9.11/71.47). Gate: TTC or ATT/delay >=3% better, others <=2% worse, throughput/completion unchanged. If positive, train 1x1/Dublin with the same policy shape (zero-shot or fine-tune)."

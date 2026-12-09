@@ -176,6 +176,17 @@ def create_env_with_its(env_config=None):
             mpc_switch_frames=os.environ.get(
                 "PFCC_MPC_SWITCH_FRAMES", "0,3,6,9"
             ),
+            obs_aug=os.environ.get("PFCC_OBS_AUG", "0") == "1",
+            obs_aug_variable=os.environ.get(
+                "PFCC_OBS_AUG_VARIABLE", "queue"
+            ),
+            obs_aug_agg=os.environ.get("PFCC_OBS_AUG_AGG", "max"),
+            obs_aug_action=os.environ.get(
+                "PFCC_OBS_AUG_ACTION", "policy"
+            ),
+            reward_delay_lambda=float(
+                os.environ.get("PFCC_REWARD_DELAY_LAMBDA", "0.0")
+            ),
         )
     if USE_ITS:
         device = (env_config or {}).get("ITS_DEVICE", os.environ.get("ITS_DEVICE", "cpu"))

@@ -1,0 +1,33 @@
+# E31: GraphCoord-CoTV on 1x6 - binary CoTV actions + neighbour messages.
+# Each TL observation is extended with a fixed 7-dim summary of adjacent TLs
+# (mean/max pressure, mean queue, phase, yellow, green elapsed, neighbour
+# count).  The action space stays CoTV's scene-general binary switch, so the
+# same architecture can later be applied to 1x1 and Dublin.
+id: E31
+name: cotv_graphobs_1x6
+hypothesis: "Neighbour TL messages (pressure/queue/phase) improve 1x6 coordination and yield TTC >=3% or ATT/delay improvement without degrading fuel/CO2 by >2%."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+  GRAPH_OBS: "1"
+  GRAPH_OBS_DIM: "7"
+model:
+  predictor: none
+  integration: graph_obs
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "1-seed pilot. Baseline E00 1x6 s42 clean: ATT 65.71, delay 8.86, TTC<3 64.75 (3-seed 65.96/9.11/71.47). Gate: TTC >=3% better or ATT/delay >=3% better, others <=2% worse, throughput/completion unchanged."

@@ -115,7 +115,13 @@ def _rl_fallback(stale_s: float) -> list[dict]:
             except Exception:
                 continue
             if st.get("kind") == "rl":
-                known.add(str(st.get("key")))
+                # Status JSONs from the RL callback may carry key=None; the
+                # run directory name is in ``name`` and must also suppress the
+                # legacy train.log row (otherwise every run appears twice).
+                if st.get("key") is not None:
+                    known.add(str(st.get("key")))
+                if st.get("name") is not None:
+                    known.add(str(st.get("name")))
     entries = []
     for run_dir in RUNS.iterdir():
         log = run_dir / "train.log"
