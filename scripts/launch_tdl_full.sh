@@ -22,13 +22,12 @@ export PATH="/usr/share/sumo/bin:${PATH}"
 cd "${ROOT}"
 mkdir -p artifacts/tscdl
 
-# One reusable progress window per training run (same convention as
-# scripts/launch_training.sh). Opt out with PROGRESS_WINDOW=0.
-if [ "${PROGRESS_WINDOW:-1}" != "0" ]; then
-  setsid "${ROOT}/scripts/open_progress_window.sh" >/dev/null 2>&1 &
-fi
+LOG="artifacts/tscdl/${TAG}.log"
+PIDFILE="artifacts/tscdl/${TAG}.pid"
 
-exec "${PYTHON}" src/tsc_thesis/baselines/tsc_delaylight/train_full.py \
+# Detached training: closing the terminal/progress window must not kill the
+# run (same pattern as scripts/launch_training.sh).
+nohup "${PYTHON}" src/tsc_thesis/baselines/tsc_delaylight/train_full.py \
   --scenario "${SCENARIO}" \
   --model "${MODEL}" \
   --total_timesteps "${STEPS}" \
@@ -39,4 +38,12 @@ exec "${PYTHON}" src/tsc_thesis/baselines/tsc_delaylight/train_full.py \
   --eval_freq 0 \
   --checkpoint_freq 20000 \
   --seed "${SEED}" \
-  --tag "${TAG}" 2>&1 | tee "artifacts/tscdl/${TAG}.log"
+  --tag "${TAG}" > "${LOG}" 2>&1 &
+PID=$!
+echo "${PID}" > "${PIDFILE}"
+echo "[TDL] launched pid=${PID} log=${LOG}"
+
+# One reusable progress window per run (scripts/open_progress_window.sh).
+if [ "${PROGRESS_WINDOW:-1}" != "0" ]; then
+  setsid "${ROOT}/scripts/open_progress_window.sh" >/dev/null 2>&1 &
+fi

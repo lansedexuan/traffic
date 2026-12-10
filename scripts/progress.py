@@ -277,10 +277,15 @@ def _tscdl_entries(stale_s: float) -> list[dict]:
         except OSError:
             continue
         totals = [int(x) for x in TSCDL_TOTAL_RE.findall(text)]
-        if not totals:
+        # Before the first PPO iteration there is no SB3 table yet; show the
+        # run as 0/target so a fresh TDL training still appears in the window.
+        start_m = re.search(
+            r"\[TDL\] tag=(\S+).*?steps=(\d+)", text
+        )
+        if not totals and not start_m:
             continue
-        done = max(totals)
-        total = _tscdl_total_from_name(log.stem)
+        done = max(totals) if totals else 0
+        total = int(start_m.group(2)) if start_m else _tscdl_total_from_name(log.stem)
         if total and done > total:
             total = done
         rew_m = TSCDL_REW_RE.findall(text)
