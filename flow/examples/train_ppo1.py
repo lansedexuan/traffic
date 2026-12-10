@@ -317,12 +317,14 @@ def train_rllib(submodule, flags):
     use_pfcc = os.getenv("PFCC", "0") == "1"
     use_graph_obs = os.getenv("GRAPH_OBS", "0") == "1"
     use_graph_ctde = os.getenv("GRAPH_CTDE", "0") == "1"
+    use_b1_aux = os.getenv("B1_AUX", "0") == "1"
     use_central_tl = os.getenv("CENTRAL_TL", "0") == "1"
     use_ctde = os.getenv("CTDE", "0") == "1"
     use_coop = os.getenv("COOP_REWARD", "0") == "1"
     use_aug_obs = os.getenv("ITS_USE_AUG_OBS", "1") == "1"   # 默认 1：按原来“拼接预测”模式
     print(f"[wrappers] its={int(use_its)} pfcc={int(use_pfcc)} "
           f"graph_obs={int(use_graph_obs)} graph_ctde={int(use_graph_ctde)} "
+          f"b1_aux={int(use_b1_aux)} "
           f"central_tl={int(use_central_tl)} ctde={int(use_ctde)} "
           f"coop={int(use_coop)}")
     if use_pfcc and use_its:
@@ -344,16 +346,25 @@ def train_rllib(submodule, flags):
             "CTDE=1 is exclusive with PFCC/USE_ITS/GRAPH_OBS/CENTRAL_TL"
         )
     if use_graph_ctde and (use_pfcc or use_its or use_graph_obs
-                           or use_central_tl or use_ctde or use_coop):
+                           or use_central_tl or use_ctde or use_coop
+                           or use_b1_aux):
         raise RuntimeError(
             "GRAPH_CTDE=1 is exclusive with PFCC/USE_ITS/GRAPH_OBS/"
-            "CENTRAL_TL/CTDE/COOP_REWARD"
+            "CENTRAL_TL/CTDE/COOP_REWARD/B1_AUX"
+        )
+    if use_b1_aux and (use_pfcc or use_its or use_graph_obs
+                       or use_central_tl or use_ctde or use_graph_ctde
+                       or use_coop):
+        raise RuntimeError(
+            "B1_AUX=1 is exclusive with PFCC/USE_ITS/GRAPH_OBS/"
+            "CENTRAL_TL/CTDE/GRAPH_CTDE/COOP_REWARD"
         )
     if use_coop and (use_pfcc or use_its or use_graph_obs
-                     or use_central_tl or use_ctde or use_graph_ctde):
+                     or use_central_tl or use_ctde or use_graph_ctde
+                     or use_b1_aux):
         raise RuntimeError(
             "COOP_REWARD=1 is exclusive with PFCC/USE_ITS/GRAPH_OBS/"
-            "CENTRAL_TL/CTDE/GRAPH_CTDE"
+            "CENTRAL_TL/CTDE/GRAPH_CTDE/B1_AUX"
         )
     if use_pfcc:
         rl_gamma = float(os.getenv("RL_GAMMA", "0.999"))
@@ -606,7 +617,10 @@ def train_rllib(submodule, flags):
         num_cpus=n_cpus + 1,
         runtime_env={"env_vars": {
             "ITS_SCEN": scen_name,
-            "WORKER_INDEX": "0"
+            "WORKER_INDEX": "0",
+            # Ray actors are separate processes: make the research package
+            # importable there too (custom policies/models live in src/).
+            "PYTHONPATH": _SRC + os.pathsep + os.environ.get("PYTHONPATH", ""),
         }}
     )
 

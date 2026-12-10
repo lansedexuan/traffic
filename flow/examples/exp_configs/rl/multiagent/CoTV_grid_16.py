@@ -526,6 +526,43 @@ if GRAPH_CTDE:
     print(f"[GRAPH_CTDE] TL policy: graph_ctde_tl, obs={GRAPH_CTDE_DIM}, "
           f"action={act_space_tl}")
 
+# B1: CoTV FC policy + auxiliary next-step pressure prediction loss.
+B1_AUX = os.getenv("B1_AUX", "0") == "1"
+if B1_AUX:
+    if (USE_ITS or os.getenv("GRAPH_OBS", "0") == "1"
+            or os.getenv("CENTRAL_TL", "0") == "1"
+            or os.getenv("CTDE", "0") == "1"
+            or os.getenv("CTDE_LOCAL_ONLY", "0") == "1"
+            or os.getenv("GRAPH_CTDE", "0") == "1"
+            or os.getenv("COOP_REWARD", "0") == "1"
+            or os.getenv("PFCC", "0") == "1"):
+        raise ValueError(
+            "B1_AUX=1 is exclusive with USE_ITS/GRAPH_OBS/CENTRAL_TL/"
+            "CTDE/CTDE_LOCAL_ONLY/GRAPH_CTDE/COOP_REWARD/PFCC"
+        )
+    from ray.rllib.models import ModelCatalog
+    from cotvts.policies.aux_model import CotvAuxModel, PPOAuxPolicy
+    ModelCatalog.register_custom_model("cotv_aux", CotvAuxModel)
+    _b1_e = int(flow_params["env"].additional_params.get("num_local_edges", 4))
+    _b1_m = int(flow_params["env"].additional_params.get("num_observed", 1))
+    _b1_start = 4 * _b1_e * _b1_m
+    POLICY_GRAPHS["tl"] = (
+        PPOAuxPolicy, obs_space_tl_eff, act_space_tl,
+        {"model": {
+            "custom_model": "cotv_aux",
+            "custom_model_config": {
+                "aux_coeff": float(os.getenv("B1_AUX_COEFF", "0.1")),
+                "aux_num_edges": _b1_e,
+                "aux_start": _b1_start,
+                "aux_w_max": float(os.getenv("B1_AUX_W_MAX", "40.0")),
+                "hidden": 64,
+            },
+        }},
+    )
+    print(f"[B1_AUX] TL policy: cotv_aux, aux_coeff="
+          f"{os.getenv('B1_AUX_COEFF', '0.1')}, start={_b1_start}, "
+          f"e={_b1_e}")
+
 def policy_mapping_fn(agent_id, episode=None, worker=None, **kwargs):
     if agent_id == "tl_global" or 'center' in agent_id:
         return 'tl'
