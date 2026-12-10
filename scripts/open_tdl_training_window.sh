@@ -16,16 +16,18 @@ TAG="${6:-tdl_full_train_${SCENARIO}_${MODEL}_${STEPS}}"
 
 CMD="cd '$ROOT' && ./scripts/launch_tdl_full.sh '$SCENARIO' '$MODEL' '$STEPS' '$ENVS' '$SEED' '$TAG'; rc=\$?; echo; echo \"[TDL] exit \$rc; window kept open for reuse\"; exec bash"
 
-for term in /usr/bin/x-terminal-emulator /usr/bin/gnome-terminal \
-            /usr/bin/konsole /usr/bin/xfce4-terminal /usr/bin/xterm; do
+for term in /usr/bin/gnome-terminal /usr/bin/konsole \
+            /usr/bin/xfce4-terminal /usr/bin/x-terminal-emulator /usr/bin/xterm; do
   [ -x "$term" ] || continue
   case "$term" in
-    *gnome-terminal*|*x-terminal-emulator*)
+    *gnome-terminal*)
       exec "$term" --title="TDL training: $TAG" -- bash -lc "$CMD" ;;
     *konsole*|*xterm*)
       exec "$term" -e bash -lc "$CMD" ;;
     *xfce4-terminal*)
       exec "$term" -x bash -lc "$CMD" ;;
+    *x-terminal-emulator*)
+      exec "$term" -e bash -lc "$CMD" ;;
   esac
 done
 
