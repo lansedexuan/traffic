@@ -93,7 +93,8 @@ def main() -> int:
     parser.add_argument("--vec_env", type=str, default="subproc", choices=["dummy", "subproc"])
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--checkpoint_freq", type=int, default=20000)
-    parser.add_argument("--eval_freq", type=int, default=10000)
+    parser.add_argument("--eval_freq", type=int, default=10000, help="0 disables in-training EvalCallback")
+    parser.add_argument("--n_eval_episodes", type=int, default=1)
     parser.add_argument("--features_dim", type=int, default=32)
     parser.add_argument("--learning_rate", type=float, default=3e-4)
     parser.add_argument("--n_steps", type=int, default=2048)
@@ -122,10 +123,12 @@ def main() -> int:
     env = vec_cls([make_env(args, i) for i in range(args.num_envs)])
     env = VecNormalize(env, norm_obs=False, norm_reward=True)
 
-    eval_env = DummyVecEnv([make_env(args, 0, eval_mode=True)])
-    eval_env = VecNormalize.load(str(model_dir / "vec_normalize.pkl"), eval_env) if (model_dir / "vec_normalize.pkl").exists() else VecNormalize(eval_env, norm_obs=False, norm_reward=True)
-    eval_env.training = False
-    eval_env.norm_reward = False
+    eval_env = None
+    if args.eval_freq > 0:
+        eval_env = DummyVecEnv([make_env(args, 0, eval_mode=True)])
+        eval_env = VecNormalize.load(str(model_dir / "vec_normalize.pkl"), eval_env) if (model_dir / "vec_normalize.pkl").exists() else VecNormalize(eval_env, norm_obs=False, norm_reward=True)
+        eval_env.training = False
+        eval_env.norm_reward = False
 
     if args.model == "inference_scnn":
         extractor = Inference_SCNN
@@ -150,16 +153,20 @@ def main() -> int:
 
     save_vecnorm = SaveVecNormalizeCallback(model_dir, save_freq=args.checkpoint_freq)
     checkpoint = CheckpointCallback(save_freq=max(args.checkpoint_freq // args.num_envs, 1), save_path=str(model_dir))
-    eval_callback = EvalCallback(
-        eval_env,
-        eval_freq=max(args.eval_freq // args.num_envs, 1),
-        best_model_save_path=str(model_dir),
-        log_path=str(log_dir),
-        n_eval_episodes=3,
-        deterministic=True,
-        verbose=1,
-    )
-    callbacks = CallbackList([save_vecnorm, checkpoint, eval_callback])
+    callback_list = [save_vecnorm, checkpoint]
+    if args.eval_freq > 0:
+        callback_list.append(
+            EvalCallback(
+                eval_env,
+                eval_freq=max(args.eval_freq // args.num_envs, 1),
+                best_model_save_path=str(model_dir),
+                log_path=str(log_dir),
+                n_eval_episodes=args.n_eval_episodes,
+                deterministic=True,
+                verbose=1,
+            )
+        )
+    callbacks = CallbackList(callback_list)
 
     print(f"[TDL] tag={tag} scenario={args.scenario} model={args.model} steps={args.total_timesteps}")
     model.learn(total_timesteps=args.total_timesteps, tb_log_name=tag, callback=callbacks)
