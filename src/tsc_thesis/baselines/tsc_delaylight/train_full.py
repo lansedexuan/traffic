@@ -58,6 +58,12 @@ class SaveVecNormalizeCallback(BaseCallback):
 
 def make_env(args, env_index: int, eval_mode: bool = False):
     def _init():
+        # SubprocVecEnv workers have their own loguru config; silence tshub's
+        # per-simulation-step INFO logs there as well.
+        from loguru import logger
+
+        logger.remove()
+        logger.add(sys.stderr, level="WARNING")
         env = TSCDelayLightEnv(
             scenario=args.scenario,
             net=args.net or SCENARIOS[args.scenario]["default_net"],
