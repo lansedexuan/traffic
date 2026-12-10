@@ -89,7 +89,10 @@ flow_params = dict(
             "max_decel": MAX_ACCEL,
             "safety_device": True,  # 'True' needs emission path to save output file
             "cav_penetration_rate": 1,  # used for CoTVMixedCustomEnv
-            "total_veh": 275
+            "total_veh": 275,
+            # 2026-12-10 (E48): duration-level TL action space (default binary).
+            "tl_action_mode": os.environ.get("TL_ACTION_MODE", "binary"),
+            "tl_durations": os.environ.get("TL_DURATIONS", "5,10,15,20"),
         },
     ),
 

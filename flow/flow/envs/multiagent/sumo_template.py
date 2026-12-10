@@ -97,6 +97,27 @@ class CoTVCustomEnv(MultiEnv):
         self.min_switch_time = env_params.additional_params["switch_time"]
         self.target_speed = env_params.additional_params.get("target_velocity", 15)
 
+        # 2026-12-10 (E48): optional duration-level TL action space, mirroring
+        # the grid env. binary = original CoTV per-step switch request.
+        self.tl_action_mode = str(
+            env_params.additional_params.get("tl_action_mode", "binary")
+        ).strip().lower()
+        if self.tl_action_mode not in {"binary", "duration", "duration_global"}:
+            raise ValueError(f"unknown tl_action_mode={self.tl_action_mode}")
+        _durs = env_params.additional_params.get("tl_durations", "5,10,15,20")
+        if isinstance(_durs, str):
+            self.tl_durations = tuple(
+                int(x) for x in _durs.split(",") if str(x).strip()
+            )
+        else:
+            self.tl_durations = tuple(int(x) for x in _durs)
+        if not self.tl_durations or min(self.tl_durations) <= 0:
+            raise ValueError(f"invalid tl_durations={self.tl_durations}")
+        self._green_elapsed = [0.0] * self.num_traffic_lights
+        self._green_target = [
+            float(self.tl_durations[min(1, len(self.tl_durations) - 1)])
+        ] * self.num_traffic_lights
+
         # ✅ 不要改 action_space / observation_space（只读）——改私有字段
         self._action_space = Box(low=np.float32(-1.0), high=np.float32(1.0), shape=(1,), dtype=np.float32)
         self._observation_space = Box(low=np.float32(-1.0), high=np.float32(1.0), shape=(1,), dtype=np.float32)
@@ -121,6 +142,12 @@ class CoTVCustomEnv(MultiEnv):
 
     @property
     def action_space_tl(self): # Discrete(相位数)；若不同路口相位数不同，取一个全局上界
+        if getattr(self, "tl_action_mode", "binary") in {
+            "duration", "duration_global"
+        }:
+            return Discrete(len(getattr(
+                self, "tl_durations", (5, 10, 15, 20)
+            )))
         return Discrete(2)
 
     @property
@@ -390,13 +417,25 @@ class CoTVCustomEnv(MultiEnv):
         return reward
 
     def _apply_rl_actions(self, rl_actions):
+        duration_mode = getattr(self, "tl_action_mode", "binary") in {
+            "duration", "duration_global"
+        }
+        global_a = None
+        if getattr(self, "tl_action_mode", "binary") == "duration_global":
+            vals = [
+                int(np.asarray(a).ravel()[0])
+                for rl_id, a in rl_actions.items()
+                if rl_id in self.mapping_inc
+            ]
+            if vals:
+                global_a = int(round(float(np.mean(vals))))
+                global_a = max(
+                    0, min(global_a, len(self.tl_durations) - 1)
+                )
+
         for rl_id, rl_action in rl_actions.items():
             if rl_id in self.mapping_inc.keys():
                 tl_id_num = list(self.mapping_inc.keys()).index(rl_id)
-
-                # convert values less than 0.0 to zero and above to 1. 0's
-                # indicate that we should not switch the direction
-                action = rl_action > 0.0
 
                 states = self.states_tl[rl_id]
                 now_state = self.k.traffic_light.get_state(rl_id)
@@ -415,18 +454,44 @@ class CoTVCustomEnv(MultiEnv):
                             self.last_changes[tl_id_num] = 0.0
                         else:
                             self.currently_yellows[tl_id_num] = 0
+                            self._green_elapsed[tl_id_num] = 0.0
+                    continue
+
+                # binary: >0 requests a switch. duration: the action index
+                # selects the target green length; switch when it is reached.
+                if duration_mode:
+                    if global_a is not None:
+                        a_idx = global_a
+                    else:
+                        a_idx = int(np.asarray(rl_action).ravel()[0])
+                        a_idx = max(
+                            0, min(a_idx, len(self.tl_durations) - 1)
+                        )
+                    self._green_target[tl_id_num] = float(
+                        self.tl_durations[a_idx]
+                    )
+                    self._green_elapsed[tl_id_num] += self.sim_step
+                    action = (
+                        self._green_elapsed[tl_id_num]
+                        >= self._green_target[tl_id_num]
+                    )
                 else:
-                    if action:
-                        if now_state == states[-1]:
-                            state_index = 0
-                        else:
-                            state_index += 1
-                        self.k.traffic_light.set_state(node_id=rl_id, state=states[state_index])
-                        if 'G' not in states[state_index]:
-                            self.currently_yellows[tl_id_num] = 1
-                            self.last_changes[tl_id_num] = 0.0
-                        else:
-                            self.currently_yellows[tl_id_num] = 0
+                    # convert values less than 0.0 to zero and above to 1. 0's
+                    # indicate that we should not switch the direction
+                    action = rl_action > 0.0
+
+                if action:
+                    if now_state == states[-1]:
+                        state_index = 0
+                    else:
+                        state_index += 1
+                    self.k.traffic_light.set_state(node_id=rl_id, state=states[state_index])
+                    if 'G' not in states[state_index]:
+                        self.currently_yellows[tl_id_num] = 1
+                        self.last_changes[tl_id_num] = 0.0
+                    else:
+                        self.currently_yellows[tl_id_num] = 0
+                        self._green_elapsed[tl_id_num] = 0.0
             else:
                 self.k.vehicle.apply_acceleration(rl_id, rl_actions[rl_id])
     '''
@@ -450,6 +515,10 @@ class CoTVCustomEnv(MultiEnv):
         self.vehs_edges = {i: {} for i in self.lanes_related}
         self.last_changes = [0.00] * self.num_traffic_lights
         self.currently_yellows = [0] * self.num_traffic_lights
+        self._green_elapsed = [0.0] * self.num_traffic_lights
+        self._green_target = [
+            float(self.tl_durations[min(1, len(self.tl_durations) - 1)])
+        ] * self.num_traffic_lights
 
         # obs, infos = super().reset()
         #

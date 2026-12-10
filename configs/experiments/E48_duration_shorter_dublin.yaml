@@ -1,0 +1,34 @@
+# E48: E26c duration-level TL actions (3/4/5/6 s) on Dublin (10 TL).
+# E26c 1x1 3 seeds: ATT -0.31%, delay -1.91%, TTC<3 -42.4%, Fuel/CO2 +0.5%,
+# throughput/completion unchanged. E28 1x6 duration failed. This pilot checks
+# whether the only positive control mechanism transfers to the realistic Dublin
+# scene; it is the first Dublin control experiment and the fastest path to a
+# second positive scene.
+id: E48
+name: cotv_duration_shorter_dublin
+hypothesis: "Duration-level TL actions (3/4/5/6 s) transfer to Dublin: TTC<3 improves >=3% with ATT/delay not worse than 2% and fuel/CO2 within 2%."
+scenario: CoTV_Dublin
+ray_name: CoTV_Dublin
+seeds: [42]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+  TL_ACTION_MODE: "duration"
+  TL_DURATIONS: "3,4,5,6"
+model:
+  predictor: none
+  integration: duration_action
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "1-seed pilot, first Dublin control run. Baseline E00 Dublin s42 clean (SHA 80f806d): ATT 43.201, delay_paper 13.676, TTC<3 337.35, throughput 1340, completion 97.45% (3 seeds: 42.20±0.98 / 13.79±0.39 / TTC<3 301.90±30.90). Gate: TTC<3 >=3% better, ATT/delay <=2% worse, fuel/CO2 <=2% worse, throughput/completion unchanged. 13 workers."
