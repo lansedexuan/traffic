@@ -21,6 +21,13 @@ export PATH="/usr/share/sumo/bin:${PATH}"
 
 cd "${ROOT}"
 mkdir -p artifacts/tscdl
+
+# One reusable progress window per training run (same convention as
+# scripts/launch_training.sh). Opt out with PROGRESS_WINDOW=0.
+if [ "${PROGRESS_WINDOW:-1}" != "0" ]; then
+  setsid "${ROOT}/scripts/open_progress_window.sh" >/dev/null 2>&1 &
+fi
+
 exec "${PYTHON}" src/tsc_thesis/baselines/tsc_delaylight/train_full.py \
   --scenario "${SCENARIO}" \
   --model "${MODEL}" \
