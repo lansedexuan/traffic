@@ -151,3 +151,102 @@ class Inference_SCNN(BaseFeaturesExtractor):
         obs_inference = self.infe(observations)
         conv_out = self.view_conv(obs_inference).view(batch_size, -1)
         return self.fc(conv_out)
+
+
+class EAttention(BaseFeaturesExtractor):
+    """ETrans encoder from TSC-DelayLight (paper Table 1 best encoder).
+
+    Input: (batch, K, 8, 7); output: (batch, features_dim).
+    """
+
+    def __init__(self, observation_space: gym.Space, features_dim: int = 32):
+        super().__init__(observation_space, features_dim)
+        self.net_shape = observation_space.shape
+        self.view_conv = nn.Sequential(
+            nn.Conv2d(1, 64, kernel_size=(1, self.net_shape[-1]), padding=0),
+            nn.ReLU(),
+            nn.Conv2d(64, 128, kernel_size=(8, 1), padding=0),
+            nn.ReLU(),
+        )
+        view_out_size = self._get_conv_out(self.net_shape)
+        self.junction_embedding = nn.Linear(view_out_size, 64)
+        self.pos_embed = nn.Parameter(torch.zeros(1, self.net_shape[0], 64))
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=64,
+            nhead=8,
+            dim_feedforward=32,
+            activation="gelu",
+            dropout=0.2,
+            batch_first=True,
+        )
+        self.encoder = nn.TransformerEncoder(encoder_layer=encoder_layer, num_layers=2)
+        self.layernorm1 = nn.LayerNorm(64, eps=1e-6)
+        self.map_feature = nn.Linear(64 * self.net_shape[0], features_dim)
+        self.layernorm2 = nn.LayerNorm(features_dim, eps=1e-6)
+
+    def _get_conv_out(self, shape):
+        o = self.view_conv(torch.zeros(1, 1, *shape[1:]))
+        return int(np.prod(o.size()))
+
+    def forward(self, observations):
+        batch_size = observations.size()[0]
+        observations = observations.view(-1, 1, 8, self.net_shape[-1])
+        conv_out = self.view_conv(observations).view(batch_size, self.net_shape[0], -1)
+        x = self.junction_embedding(conv_out)
+        x = x + self.pos_embed
+        x = self.layernorm1(self.encoder(x)).view(batch_size, -1)
+        x = self.layernorm2(self.map_feature(x))
+        return x
+
+
+def phase_masks(action_space: int) -> np.ndarray:
+    """Movement masks for 3/4/6 phases, matching the original code order."""
+    masks = {
+        3: [[0, 1, 0, 1], [1, 0, 0, 0], [0, 0, 1, 0]],
+        4: [
+            [0, 1, 0, 0, 0, 0, 0, 1],
+            [1, 0, 0, 0, 0, 0, 1, 0],
+            [0, 0, 0, 1, 0, 1, 0, 0],
+            [0, 0, 1, 0, 1, 0, 0, 0],
+        ],
+        6: [
+            [1, 1, 0, 0, 0, 0, 0, 0],
+            [0, 1, 0, 0, 0, 0, 0, 1],
+            [0, 0, 0, 0, 0, 0, 1, 1],
+            [0, 0, 0, 0, 1, 1, 0, 0],
+            [0, 0, 0, 1, 0, 1, 0, 0],
+            [0, 0, 1, 1, 0, 0, 0, 0],
+        ],
+    }
+    return np.asarray(masks[action_space], dtype=np.float32)
+
+
+def safe_judge(
+    action: int,
+    obs_last: np.ndarray,
+    phase_time: np.ndarray,
+    masks: np.ndarray,
+    theta_t: float = 23.0,
+    theta_o: float = 0.3,
+    delta_t: float = 5.0,
+) -> tuple[int, np.ndarray]:
+    """Paper Algorithm 1 action refinement (dual thresholds theta_t/theta_o).
+
+    ``obs_last`` is the last (8, 7) frame; occupancy is feature 1.
+    ``phase_time`` tracks time since each phase was last executed.
+    """
+    action = int(action)
+    occupancy = obs_last[:, 1]  # (8,)
+    phase_occ = masks @ occupancy  # (P,)
+    # 1) force the phase that has waited too long
+    overdue = np.where(phase_time >= theta_t)[0]
+    if len(overdue) > 0:
+        refined = int(overdue[0])
+    elif phase_occ[action] >= theta_o:
+        refined = action
+    else:
+        refined = int(np.argmax(phase_occ))
+    # 2) update time since last execution
+    phase_time = phase_time + delta_t
+    phase_time[refined] = 0.0
+    return refined, phase_time

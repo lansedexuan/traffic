@@ -118,10 +118,15 @@ class TSCDelayLightEnv(gym.Env):
         self._movement_lanes: Dict[str, List[str]] = {}
         self._movement_lane_numbers: Dict[str, int] = {}
         self._phase_masks: List[np.ndarray] = []
+        self._min_green = 5.0
+        self._sim_time = 0.0
+        self._phase_start_time = 0.0
+        self._last_phase = 0
 
         self.action_space = spaces.Discrete(self.num_phases)
+        # Paper state is 7 features per movement (no is_next_phase).
         self.observation_space = spaces.Box(
-            low=0.0, high=3.0, shape=(8, 8), dtype=np.float32
+            low=0.0, high=3.0, shape=(8, 7), dtype=np.float32
         )
 
     # ------------------------------------------------------------------
@@ -176,13 +181,29 @@ class TSCDelayLightEnv(gym.Env):
             base.sumo_seed = str(seed)
         state = base.reset()
         self._init_metadata(state)
+        tls = state["tls"][self.tls_id]
+        self._sim_time = 0.0
+        self._last_phase = int(tls["this_phase_index"])
+        self._phase_start_time = 0.0
         return self._obs(state), {}
 
     def step(self, action):
         base = self._ensure_base()
+        # Paper control interval is 5 s: apply the action once, then advance
+        # the remaining delta_time simulation seconds without re-applying it.
         state, _reward, info, done = base.step(
             {"tls": {self.tls_id: int(action)}}
         )
+        for _ in range(max(self.delta_time - 1, 0)):
+            if done:
+                break
+            state, _reward, info, done = base.step({})
+        self._sim_time = float(info.get("step_time", self._sim_time + self.delta_time))
+        tls = state["tls"][self.tls_id]
+        phase = int(tls["this_phase_index"])
+        if phase != self._last_phase:
+            self._last_phase = phase
+            self._phase_start_time = self._sim_time
         obs = self._obs(state)
         reward = self._reward(state)
         terminated = bool(done)
@@ -224,7 +245,8 @@ class TSCDelayLightEnv(gym.Env):
         tls = state["tls"][self.tls_id]
         lane_state = state.get("lane_state", {})
         movement_ids = tls["movement_ids"]
-        obs = np.zeros((8, 8), dtype=np.float32)
+        obs = np.zeros((8, 7), dtype=np.float32)
+        green_elapsed = max(0.0, self._sim_time - self._phase_start_time)
         for row, movement in enumerate(self._movements):
             if not movement:
                 continue
@@ -238,36 +260,31 @@ class TSCDelayLightEnv(gym.Env):
             direction = movement.split("--")[1] if "--" in movement else "None"
             is_s = 1.0 if direction == "s" else 0.0
             num_lane = self._movement_lane_numbers.get(movement, 0) / 5.0
-            is_now = 1.0 if bool(tls["this_phase"][midx]) else 0.0
-            is_next = 1.0 if bool(tls["next_phase"][midx]) else 0.0
-            # aiolos exposes min_green as a per-step feature; tshub does not,
-            # so use a binary "current phase" proxy (documented deviation).
-            min_green = 1.0 if is_now else 0.0
+            is_green = 1.0 if bool(tls["this_phase"][midx]) else 0.0
+            # SV6: green duration exceeds the user-defined minimum.
+            is_min_green = 1.0 if (is_green and green_elapsed >= self._min_green) else 0.0
             obs[row] = [
                 np.clip(flow, 0.0, 3.0),
                 np.clip(mean_occ, 0.0, 3.0),
                 np.clip(max_occ, 0.0, 3.0),
                 is_s,
                 num_lane,
-                min_green,
-                is_now,
-                is_next,
+                is_min_green,
+                is_green,
             ]
         return obs
 
     def _reward(self, state: dict) -> float:
-        tls = state["tls"][self.tls_id]
+        """Paper Eq. (3): negative sum of queue lengths over all lanes."""
         lane_state = state.get("lane_state", {})
-        jams: List[float] = []
+        total_queue = 0.0
         for movement in self._movements:
             if not movement:
                 continue
             for lane in self._movement_lanes.get(movement, []):
                 if lane in lane_state:
-                    jams.append(float(lane_state[lane]["halting_number"]))
-        if not jams:
-            return 0.0
-        return 2.0 - float(np.mean(jams))
+                    total_queue += float(lane_state[lane]["halting_number"])
+        return -total_queue
 
 
 class FrameStackDelay(gym.ObservationWrapper):

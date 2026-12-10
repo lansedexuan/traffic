@@ -32,7 +32,7 @@ from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
 
 from tsc_thesis.baselines.tsc_delaylight.full_env import FrameStackDelay, SCENARIOS, TSCDelayLightEnv
-from tsc_thesis.baselines.tsc_delaylight.full_models import Inference_SCNN, SCNN
+from tsc_thesis.baselines.tsc_delaylight.full_models import EAttention, Inference_SCNN, SCNN
 
 
 def linear_schedule(initial_value: float):
@@ -81,12 +81,12 @@ def make_env(args, env_index: int, eval_mode: bool = False):
 def main() -> int:
     parser = argparse.ArgumentParser(description="Train full TSC-DelayLight baseline on tshub")
     parser.add_argument("--scenario", type=str, default="train_four_345", choices=sorted(SCENARIOS))
-    parser.add_argument("--model", type=str, default="inference_scnn", choices=["scnn", "inference_scnn"])
+    parser.add_argument("--model", type=str, default="etrans", choices=["scnn", "etrans"])
     parser.add_argument("--net", type=str, default=None)
     parser.add_argument("--route", type=str, default=None)
     parser.add_argument("--num_seconds", type=int, default=3600)
     parser.add_argument("--delta_time", type=int, default=5)
-    parser.add_argument("--stack", type=int, default=6)
+    parser.add_argument("--stack", type=int, default=8)
     parser.add_argument("--delay", type=int, default=0)
     parser.add_argument("--total_timesteps", type=int, default=100000)
     parser.add_argument("--num_envs", type=int, default=4)
@@ -130,12 +130,14 @@ def main() -> int:
         eval_env.training = False
         eval_env.norm_reward = False
 
-    if args.model == "inference_scnn":
-        extractor = Inference_SCNN
-        extractor_kwargs = dict(features_dim=args.features_dim, action_space=SCENARIOS[args.scenario]["num_phases"])
-    else:
+    if args.model == "etrans":
+        extractor = EAttention
+        extractor_kwargs = dict(features_dim=args.features_dim)
+    elif args.model == "scnn":
         extractor = SCNN
         extractor_kwargs = dict(features_dim=args.features_dim)
+    else:
+        raise ValueError(f"unsupported model {args.model}")
 
     policy_kwargs = dict(features_extractor_class=extractor, features_extractor_kwargs=extractor_kwargs)
     model = PPO(

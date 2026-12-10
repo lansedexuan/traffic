@@ -28,6 +28,7 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
 from tsc_thesis.baselines.tsc_delaylight.full_env import FrameStackDelay, SCENARIOS, TSCDelayLightEnv
+from tsc_thesis.baselines.tsc_delaylight.full_models import phase_masks, safe_judge
 
 
 def parse_tripinfo(path: Path) -> dict:
@@ -51,12 +52,15 @@ def main() -> int:
     ap.add_argument("--model", required=True)
     ap.add_argument("--vecnorm", required=True)
     ap.add_argument("--scenario", default="train_four_345", choices=sorted(SCENARIOS))
-    ap.add_argument("--model_name", default="inference_scnn", choices=["scnn", "inference_scnn"])
+    ap.add_argument("--model_name", default="etrans", choices=["scnn", "etrans"])
+    ap.add_argument("--refine", type=int, default=1, help="apply Paper Algorithm 1 action refinement")
+    ap.add_argument("--theta_t", type=float, default=23.0)
+    ap.add_argument("--theta_o", type=float, default=0.3)
     ap.add_argument("--net", default=None)
     ap.add_argument("--route", default=None)
     ap.add_argument("--num_seconds", type=int, default=3600)
     ap.add_argument("--delta_time", type=int, default=5)
-    ap.add_argument("--stack", type=int, default=6)
+    ap.add_argument("--stack", type=int, default=8)
     ap.add_argument("--delay", type=int, default=0)
     ap.add_argument("--episodes", type=int, default=20)
     ap.add_argument("--seed_start", type=int, default=1001)
@@ -99,9 +103,21 @@ def main() -> int:
         model = PPO.load(args.model, env=vec, device="cpu")
         vec.seed(seed)
         obs = vec.reset()
+        masks = phase_masks(SCENARIOS[args.scenario]["num_phases"])
+        phase_time = np.zeros(len(masks), dtype=np.float32)
         done = np.array([False])
         while not bool(done[0]):
             action, _ = model.predict(obs, deterministic=True)
+            if args.refine:
+                refined, phase_time = safe_judge(
+                    int(action[0]),
+                    np.asarray(obs[0, -1], dtype=np.float32),
+                    phase_time,
+                    masks,
+                    theta_t=args.theta_t,
+                    theta_o=args.theta_o,
+                )
+                action = np.array([refined], dtype=action.dtype)
             obs, _reward, done, _info = vec.step(action)
         vec.close()
 
