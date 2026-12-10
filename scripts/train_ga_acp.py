@@ -79,6 +79,8 @@ def main() -> int:
                     help="skip per-variable residual shrinkage calibration")
     tr.add_argument("--pressure-weight", type=float, default=0.0,
                     help="aux pressure-head MSE weight (0 = no pressure head)")
+    tr.add_argument("--pressure-rank-weight", type=float, default=0.0,
+                    help="pairwise pressure ranking loss weight")
     tr.add_argument("--init-ckpt", default=None,
                     help="optional GA-ACP checkpoint to warm-start from")
     tr.add_argument("--seed", type=int, default=42)
@@ -105,6 +107,7 @@ def main() -> int:
             use_action=not args.no_action, residual=not args.no_residual,
             calibrate=not args.no_calibrate,
             pressure_weight=args.pressure_weight,
+            pressure_rank_weight=args.pressure_rank_weight,
             init_ckpt=args.init_ckpt,
             seed=args.seed, device=args.device,
         )

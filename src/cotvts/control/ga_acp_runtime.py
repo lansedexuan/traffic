@@ -126,7 +126,7 @@ class GAACPRuntime:
     def predict_pressure(self, x: np.ndarray,
                          actions: Optional[np.ndarray] = None
                          ) -> np.ndarray:
-        """Return predicted pressure ``[B,H,n_tl]`` from the pressure head."""
+        """Return predicted pressure change ``[B,H,n_tl]`` (P - P0)."""
         x = np.asarray(x, dtype=np.float32)
         if x.ndim == 2:
             x = x[None]

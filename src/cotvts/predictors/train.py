@@ -15,6 +15,7 @@ from typing import Optional, Sequence, Tuple
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 from .ga_acp import GAACP, GAACPConfig, config_from_payload
@@ -253,6 +254,7 @@ def train_ga_acp(
     residual: bool = True,
     calibrate: bool = True,
     pressure_weight: float = 0.0,
+    pressure_rank_weight: float = 0.0,
     init_ckpt: Optional[str] = None,
     seed: int = 42,
     device: Optional[str] = None,
@@ -272,18 +274,33 @@ def train_ga_acp(
     n_actions = int(A.shape[2])
 
     P = None
+    P0 = None
     with np.load(data_path) as _d:
         if "P" in _d.files:
             P = np.asarray(_d["P"], dtype=np.float32)
+        if "P0" in _d.files:
+            P0 = np.asarray(_d["P0"], dtype=np.float32)
     if P is not None and (P.ndim != 3 or P.shape[0] != N
                           or P.shape[1] != H or P.shape[2] != n_tl):
         raise ValueError(
             f"P shape {P.shape} incompatible with (N,H,n_tl)="
             f"({N},{H},{n_tl})"
         )
+    if P is not None and P0 is not None:
+        if P0.shape != (N, n_tl):
+            raise ValueError(f"P0 shape {P0.shape} != ({N},{n_tl})")
+        # Pressure head predicts the action-induced change, not the
+        # state-dominated absolute pressure.
+        P = P - P0[:, None, :]
     pressure_dim = int(P.shape[2]) if P is not None else 0
     if pressure_weight <= 0.0:
         pressure_dim = 0
+    pair_ids = None
+    branch = None
+    with np.load(data_path) as _d:
+        if "pair_id" in _d.files and "branch" in _d.files:
+            pair_ids = np.asarray(_d["pair_id"], dtype=np.int64)
+            branch = np.asarray(_d["branch"], dtype=np.int8)
 
     train_mask, val_mask = _split_masks(N, val_frac, meta.get("episode_ids"))
     Xtr, Ytr, Atr = X[train_mask], Y[train_mask], A[train_mask]
@@ -295,6 +312,37 @@ def train_ga_acp(
         p_std = float(max(Ptr.std(), 1e-3))
         Ptr = (Ptr - p_mean) / p_std
         pressure_norm = {"mean": p_mean, "std": p_std}
+
+    pair_dl = None
+    if (pressure_rank_weight > 0 and P is not None and pressure_norm
+            and pair_ids is not None and branch is not None):
+        pair_X, pair_A0, pair_A1, pair_P0, pair_P1 = [], [], [], [], []
+        for pid in np.unique(pair_ids[train_mask]):
+            rows = np.where((pair_ids == pid) & train_mask)[0]
+            if len(rows) != 2:
+                continue
+            i0 = rows[branch[rows] == 0]
+            i1 = rows[branch[rows] == 1]
+            if len(i0) != 1 or len(i1) != 1:
+                continue
+            i0, i1 = int(i0[0]), int(i1[0])
+            pair_X.append(X[i0])
+            pair_A0.append(A[i0])
+            pair_A1.append(A[i1])
+            pair_P0.append((P[i0] - p_mean) / p_std)
+            pair_P1.append((P[i1] - p_mean) / p_std)
+        if pair_X:
+            pair_ds = TensorDataset(
+                torch.from_numpy(np.stack(pair_X)),
+                torch.from_numpy(np.stack(pair_A0)),
+                torch.from_numpy(np.stack(pair_A1)),
+                torch.from_numpy(np.stack(pair_P0)),
+                torch.from_numpy(np.stack(pair_P1)),
+            )
+            pair_dl = DataLoader(
+                pair_ds, batch_size=batch_size, shuffle=True, drop_last=False
+            )
+            print(f"[ga_acp] pressure ranking pairs: {len(pair_X)}")
 
     mean = Xtr.reshape(-1, C).mean(axis=0)
     std = np.maximum(Xtr.reshape(-1, C).std(axis=0), 1e-3)
@@ -377,6 +425,30 @@ def train_ga_acp(
             opt.step()
             total += float(loss.item()) * xb.size(0)
             n_seen += xb.size(0)
+        if pair_dl is not None:
+            for xb, a0b, a1b, p0b, p1b in pair_dl:
+                xb = xb.to(device)
+                a0b = a0b.to(device); a1b = a1b.to(device)
+                p0b = p0b.to(device); p1b = p1b.to(device)
+                q0 = model(xb, a0b).aux["pressure"]
+                q1 = model(xb, a1b).aux["pressure"]
+                diff_act = p1b - p0b
+                diff_pred = q1 - q0
+                valid = diff_act.abs() > 0.05
+                if not bool(valid.any()):
+                    continue
+                rank = F.softplus(
+                    -torch.sign(diff_act[valid]) * diff_pred[valid]
+                ).mean()
+                mse = ((q0 - p0b) ** 2).mean() + ((q1 - p1b) ** 2).mean()
+                loss = (pressure_weight * mse
+                        + pressure_rank_weight * rank)
+                opt.zero_grad(set_to_none=True)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                opt.step()
+                total += float(loss.item()) * xb.size(0)
+                n_seen += xb.size(0)
         train_loss = total / max(1, n_seen)
 
         # validation in original scale

@@ -71,6 +71,50 @@ def config_from_payload(payload: dict) -> GAACPConfig:
     return GAACPConfig(**cfg)
 
 
+class PressureHead(nn.Module):
+    """Per-TL pressure-change head.
+
+    The decoder ctx is shared across TLs, so a linear head on it cannot know
+    which intersection's action changed.  This head combines each TL's state
+    summary, its own action scalar, and the horizon context, then emits one
+    pressure delta per TL.
+    """
+
+    def __init__(self, d_model: int, n_tl: int, c_per_tl: int,
+                 hidden: int = 64):
+        super().__init__()
+        self.n_tl = int(n_tl)
+        self.c_per_tl = int(c_per_tl)
+        self.tl_proj = nn.Linear(d_model, hidden)
+        self.act_proj = nn.Linear(1, hidden)
+        self.ctx_proj = nn.Linear(d_model, hidden)
+        self.out = nn.Sequential(
+            nn.Linear(3 * hidden, hidden), nn.Tanh(),
+            nn.Linear(hidden, 1),
+        )
+
+    def forward(self, tokens, ctx, actions):
+        b, c, d = tokens.shape
+        if c != self.n_tl * self.c_per_tl:
+            raise ValueError(
+                f"tokens C={c} != n_tl*c_per_tl="
+                f"{self.n_tl}*{self.c_per_tl}"
+            )
+        h = ctx.shape[1]
+        tl_state = tokens.view(
+            b, self.n_tl, self.c_per_tl, d
+        ).mean(dim=2)                                   # [B,N,d]
+        tl_act = actions[:, :, :self.n_tl].permute(0, 2, 1).unsqueeze(-1)
+        # tl_act: [B,N,H,1] -> project -> [B,N,H,hidden]
+        act = self.act_proj(tl_act)
+        state = self.tl_proj(tl_state).unsqueeze(2).expand(-1, -1, h, -1)
+        ctx_ = self.ctx_proj(ctx).unsqueeze(2).expand(-1, -1, self.n_tl, -1)
+        x = torch.cat([
+            state.permute(0, 2, 1, 3), act.permute(0, 2, 1, 3), ctx_,
+        ], dim=-1)
+        return self.out(x).squeeze(-1)                  # [B,H,N]
+
+
 class GAACP(nn.Module):
     def __init__(self, config: GAACPConfig):
         super().__init__()
@@ -117,10 +161,18 @@ class GAACP(nn.Module):
         self.out = nn.Linear(
             c.d_model, c.input_dim * len(c.quantiles)
         )
-        self.pressure_out = (
-            nn.Linear(c.d_model, c.pressure_dim)
-            if c.pressure_dim > 0 else None
-        )
+        if c.pressure_dim > 0:
+            if not c.use_action:
+                raise ValueError("pressure head requires use_action=True")
+            if c.pressure_dim != c.n_tl:
+                raise ValueError(
+                    f"pressure_dim={c.pressure_dim} must equal n_tl={c.n_tl}"
+                )
+            self.pressure_head = PressureHead(
+                c.d_model, c.n_tl, c.c_per_tl
+            )
+        else:
+            self.pressure_head = None
         if c.residual:
             # Start from exact persistence; the network only learns the delta.
             nn.init.zeros_(self.out.weight)
@@ -185,10 +237,8 @@ class GAACP(nn.Module):
             quantiles = quantiles + base
         mean = quantiles[..., median_index(c.quantiles)]
         aux = None
-        if self.pressure_out is not None:
-            pressure = self.pressure_out(ctx).view(
-                b, c.horizon, c.pressure_dim
-            )
+        if self.pressure_head is not None:
+            pressure = self.pressure_head(tokens, ctx, actions)
             aux = {"pressure": pressure}
         return ForecastOutput(mean=mean, quantiles=quantiles, aux=aux)
 
