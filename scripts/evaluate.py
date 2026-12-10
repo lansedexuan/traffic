@@ -406,6 +406,7 @@ def main() -> int:
     use_its = os.getenv("USE_ITS", "0") == "1"
     use_pfcc = os.getenv("PFCC", "0") == "1"
     use_graph_obs = os.getenv("GRAPH_OBS", "0") == "1"
+    use_vdn = os.getenv("VDN", "0") == "1"
     use_graph_ctde = os.getenv("GRAPH_CTDE", "0") == "1"
     use_central_tl = os.getenv("CENTRAL_TL", "0") == "1"
     use_ctde = os.getenv("CTDE", "0") == "1"
@@ -422,6 +423,7 @@ def main() -> int:
         raise RuntimeError("GRAPH_CTDE=1 is exclusive with other wrappers")
     print(f"[eval] USE_ITS={int(use_its)}, PFCC={int(use_pfcc)}, "
           f"GRAPH_OBS={int(use_graph_obs)}, GRAPH_CTDE={int(use_graph_ctde)}, "
+          f"VDN={int(use_vdn)}, "
           f"CENTRAL_TL={int(use_central_tl)}, "
           f"CTDE={int(use_ctde)}, H_USED={os.getenv('ITS_H_USED', '3')}")
 
@@ -433,7 +435,17 @@ def main() -> int:
         sim.seed = int(seed)
         os.environ["SUMO_SEED"] = str(int(seed))
         base = create_env()
-        if use_central_tl:
+        if use_vdn:
+            from cotvts.control.frozen_cav import FrozenCAVJointWrapper
+            ckpt = os.getenv("VDN_CAV_CKPT", "").strip()
+            if not ckpt:
+                raise ValueError("VDN=1 requires VDN_CAV_CKPT")
+            env = FrozenCAVJointWrapper(
+                base, cav_checkpoint=ckpt,
+                n_tl=int(os.getenv("VDN_N_TL", "6")),
+                tl_obs_dim=int(os.getenv("VDN_TL_OBS_DIM", "27")),
+            )
+        elif use_central_tl:
             from cotvts.control.centralized_tl import CentralizedTLWrapper
             env = CentralizedTLWrapper(
                 base,
@@ -566,26 +578,42 @@ def main() -> int:
         except Exception:
             pass
 
-        try:
-            policies = Policy.from_checkpoint(
-                str(checkpoint), policy_ids=["tl", "cav"]
+        if use_vdn:
+            from ray.rllib.models import ModelCatalog
+            from cotvts.policies.vdn_joint_model import VDNJointQModel
+            ModelCatalog.register_custom_model(
+                "vdn_joint", VDNJointQModel
             )
-        except Exception:
             policies = Policy.from_checkpoint(str(checkpoint))
-        if not isinstance(policies, dict):
-            policies = {"default_policy": policies}
+            if not isinstance(policies, dict):
+                policies = {"default_policy": policies}
+            policy_ids = list(policies.keys())
+            print(f"[eval] VDN checkpoint policies: {policy_ids}")
+            policy_tl = policies.get(
+                "default_policy", next(iter(policies.values()))
+            )
+            policy_cav = None
+        else:
+            try:
+                policies = Policy.from_checkpoint(
+                    str(checkpoint), policy_ids=["tl", "cav"]
+                )
+            except Exception:
+                policies = Policy.from_checkpoint(str(checkpoint))
+            if not isinstance(policies, dict):
+                policies = {"default_policy": policies}
 
-        policy_ids = list(policies.keys())
-        print(f"[eval] checkpoint policies: {policy_ids}")
+            policy_ids = list(policies.keys())
+            print(f"[eval] checkpoint policies: {policy_ids}")
 
-        def _pick_policy(*names):
-            for n in names:
-                if n in policies:
-                    return policies[n]
-            return next(iter(policies.values()))
+            def _pick_policy(*names):
+                for n in names:
+                    if n in policies:
+                        return policies[n]
+                return next(iter(policies.values()))
 
-        policy_tl = _pick_policy("tl", "default_policy")
-        policy_cav = _pick_policy("cav", "default_policy")
+            policy_tl = _pick_policy("tl", "default_policy")
+            policy_cav = _pick_policy("cav", "default_policy")
     else:
         print(f"[eval] fixed-time baseline: cycle={args.cycle_seconds}s")
 
@@ -619,7 +647,7 @@ def main() -> int:
                 try:
                     env_obs = (
                         env.observation_space.shape[0]
-                        if use_its
+                        if (use_its or use_vdn)
                         else env.observation_space_tl.shape[0]
                     )
                     pol_obs = policy_tl.observation_space.shape[0]
@@ -647,6 +675,19 @@ def main() -> int:
             while not done_all and steps < max_steps:
                 steps += 1
                 actions = {}
+                if use_vdn:
+                    # Single joint-TL agent; CAV actions are handled by the
+                    # FrozenCAVJointWrapper.
+                    act = int(_strip_action(
+                        policy_tl.compute_single_action(
+                            np.asarray(obs, dtype=np.float32),
+                            explore=False,
+                        )
+                    ))
+                    ret = env.step(act)
+                    obs = ret[0]
+                    done_all = bool(ret[2]) or bool(ret[3])
+                    continue
                 if args.policy in ("fixedtime", "fixedtime_cav"):
                     for aid in obs:
                         if aid == "__all__":

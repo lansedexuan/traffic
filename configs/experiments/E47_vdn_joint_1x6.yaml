@@ -1,0 +1,38 @@
+# E47 / A2: VDN joint-TL Q-learning with a frozen CoTV CAV policy.
+# One joint TL agent over Discrete(2**6); Q_tot = sum of per-TL Q values
+# (VDN).  CAV actions come from the E00 s42 CoTV CAV checkpoint and are
+# frozen.  Same 1x6 CoTV env, pressure reward and 150-iteration-class
+# environment budget (13 workers x 720 steps x 150).
+id: E47
+name: cotv_vdn_joint_1x6
+hypothesis: "VDN value decomposition over joint TL actions improves 1x6 coordination over CoTV at equal environment budget."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+  VDN: "1"
+  VDN_N_TL: "6"
+  VDN_TL_OBS_DIM: "27"
+  VDN_CAV_CKPT: "artifacts/runs/E00__CoTV_grid_16__none__hna__s42__20261208-174055/checkpoint"
+  VDN_BATCH: "9360"
+  VDN_LEARNING_STARTS: "10000"
+  VDN_TARGET_FREQ: "500"
+model:
+  predictor: none
+  integration: vdn_joint
+  two_branch: false
+rl:
+  algo: DQN
+  lr: 5.0e-4
+  gamma: 0.999
+  train_batch_size: 9360
+  sgd_minibatch_size: 0
+  num_sgd_iter: 0
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "A2/VDN pilot, 1 seed. CoTV CAV frozen from E00 s42; TL VDN joint action. Baseline E00 1x6 s42: ATT 65.71, delay 8.86, TTC<3 64.75, throughput 1200, completion 240/240. Gate: throughput/completion unchanged; ATT <=63.74 or delay <=8.59 or TTC<3 <=62.81 (>=3% better), other two <=2% worse."

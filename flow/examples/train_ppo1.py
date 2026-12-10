@@ -285,6 +285,128 @@ def _inject_sumo_binary(flow_params, flags):
         except Exception:
             pass
 
+def train_vdn_rllib(flow_params, flags, create_env, gym_name, n_cpus):
+    """A2: VDN joint-TL Q with a frozen CoTV CAV policy (Ray DQN)."""
+    import ray
+    from ray import tune, air
+    from ray.rllib.models import ModelCatalog
+    from ray.tune.registry import register_env
+    from ray.rllib.algorithms.dqn import DQNConfig
+    from cotvts.control.frozen_cav import FrozenCAVJointWrapper
+    from cotvts.policies.vdn_joint_model import VDNJointQModel
+
+    n_tl = int(os.getenv("VDN_N_TL", "6"))
+    tl_obs_dim = int(os.getenv("VDN_TL_OBS_DIM", "27"))
+    cav_ckpt = os.getenv("VDN_CAV_CKPT", "").strip()
+    if not cav_ckpt:
+        raise ValueError("VDN=1 requires VDN_CAV_CKPT")
+    seed = int(os.getenv("SEED", "42"))
+
+    def create_env_vdn(config=None):
+        base_env = create_env(config)
+        env = FrozenCAVJointWrapper(
+            base_env, cav_checkpoint=cav_ckpt,
+            n_tl=n_tl, tl_obs_dim=tl_obs_dim,
+        )
+        print(f"[VDN] wrapped env {gym_name}; n_tl={n_tl}, "
+              f"actions={env.action_space.n}, obs={env.observation_space.shape}")
+        return env
+
+    register_env(gym_name, create_env_vdn)
+    ModelCatalog.register_custom_model("vdn_joint", VDNJointQModel)
+
+    flow_json = json.dumps(flow_params, cls=FlowParamsEncoder, sort_keys=True)
+    flow_examples = os.path.dirname(os.path.abspath(__file__))
+    ray.shutdown()
+    ray.init(
+        ignore_reinit_error=True,
+        include_dashboard=False,
+        num_cpus=n_cpus + 1,
+        runtime_env={"env_vars": {
+            "ITS_SCEN": flow_params.get("exp_tag", gym_name),
+            "WORKER_INDEX": "0",
+            "PYTHONPATH": os.pathsep.join([
+                _SRC, flow_examples,
+                os.environ.get("PYTHONPATH", ""),
+            ]),
+        }},
+    )
+
+    config = (
+        DQNConfig()
+        .environment(env=gym_name, env_config={
+            "flow_params": flow_json, "run": "DQN",
+        })
+        .framework("torch")
+        .training(
+            gamma=float(os.getenv("RL_GAMMA", "0.999")),
+            lr=float(os.getenv("VDN_LR", "5e-4")),
+            train_batch_size=int(os.getenv("VDN_BATCH", str(n_cpus * 720))),
+            target_network_update_freq=int(
+                os.getenv("VDN_TARGET_FREQ", "500")
+            ),
+            num_steps_sampled_before_learning_starts=int(
+                os.getenv("VDN_LEARNING_STARTS", "10000")
+            ),
+            double_q=True,
+            dueling=False,
+            hiddens=[],
+            n_step=1,
+            replay_buffer_config={
+                "type": "ReplayBuffer",
+                "capacity": int(os.getenv("VDN_BUFFER", "200000")),
+            },
+            model={
+                "custom_model": "vdn_joint",
+                "custom_model_config": {
+                    "n_tl": n_tl,
+                    "tl_obs_dim": tl_obs_dim,
+                    "hidden": int(os.getenv("VDN_HIDDEN", "64")),
+                },
+            },
+        )
+        .exploration(exploration_config={
+            "type": "EpsilonGreedy",
+            "initial_epsilon": float(os.getenv("VDN_EPS0", "1.0")),
+            "final_epsilon": float(os.getenv("VDN_EPS1", "0.01")),
+            "epsilon_timesteps": int(os.getenv("VDN_EPS_STEPS", "40000")),
+        })
+        .rollouts(
+            num_rollout_workers=n_cpus,
+            num_envs_per_worker=1,
+            rollout_fragment_length=720,
+            batch_mode="truncate_episodes",
+            remote_worker_envs=False,
+        )
+        .resources(
+            num_gpus=1,
+            num_cpus_per_worker=1,
+            num_cpus_for_local_worker=1,
+        )
+        .debugging(seed=seed, log_level="ERROR")
+    )
+    config.disable_env_checking = True
+    run_config = air.RunConfig(
+        name=os.getenv("RAY_EXPERIMENT_NAME", gym_name),
+        stop={"training_iteration": int(flags.num_steps)},
+        failure_config=air.FailureConfig(max_failures=0),
+        checkpoint_config=air.CheckpointConfig(
+            checkpoint_frequency=5,
+            checkpoint_at_end=True,
+            num_to_keep=5,
+        ),
+        verbose=0,
+        callbacks=[PrettyPrintCallback(
+            num_cpus=n_cpus, num_gpus=1, total_steps=int(flags.num_steps),
+        )],
+    )
+    tuner = tune.Tuner(
+        "DQN", run_config=run_config,
+        param_space=config.to_dict(),
+    )
+    tuner.fit()
+
+
 def train_rllib(submodule, flags):
     import ray
     import os
@@ -318,13 +440,14 @@ def train_rllib(submodule, flags):
     use_graph_obs = os.getenv("GRAPH_OBS", "0") == "1"
     use_graph_ctde = os.getenv("GRAPH_CTDE", "0") == "1"
     use_b1_aux = os.getenv("B1_AUX", "0") == "1"
+    use_vdn = os.getenv("VDN", "0") == "1"
     use_central_tl = os.getenv("CENTRAL_TL", "0") == "1"
     use_ctde = os.getenv("CTDE", "0") == "1"
     use_coop = os.getenv("COOP_REWARD", "0") == "1"
     use_aug_obs = os.getenv("ITS_USE_AUG_OBS", "1") == "1"   # 默认 1：按原来“拼接预测”模式
     print(f"[wrappers] its={int(use_its)} pfcc={int(use_pfcc)} "
           f"graph_obs={int(use_graph_obs)} graph_ctde={int(use_graph_ctde)} "
-          f"b1_aux={int(use_b1_aux)} "
+          f"b1_aux={int(use_b1_aux)} vdn={int(use_vdn)} "
           f"central_tl={int(use_central_tl)} ctde={int(use_ctde)} "
           f"coop={int(use_coop)}")
     if use_pfcc and use_its:
@@ -354,10 +477,17 @@ def train_rllib(submodule, flags):
         )
     if use_b1_aux and (use_pfcc or use_its or use_graph_obs
                        or use_central_tl or use_ctde or use_graph_ctde
-                       or use_coop):
+                       or use_coop or use_vdn):
         raise RuntimeError(
             "B1_AUX=1 is exclusive with PFCC/USE_ITS/GRAPH_OBS/"
-            "CENTRAL_TL/CTDE/GRAPH_CTDE/COOP_REWARD"
+            "CENTRAL_TL/CTDE/GRAPH_CTDE/COOP_REWARD/VDN"
+        )
+    if use_vdn and (use_pfcc or use_its or use_graph_obs
+                    or use_central_tl or use_ctde or use_graph_ctde
+                    or use_coop or use_b1_aux):
+        raise RuntimeError(
+            "VDN=1 is exclusive with PFCC/USE_ITS/GRAPH_OBS/"
+            "CENTRAL_TL/CTDE/GRAPH_CTDE/COOP_REWARD/B1_AUX"
         )
     if use_coop and (use_pfcc or use_its or use_graph_obs
                      or use_central_tl or use_ctde or use_graph_ctde
@@ -377,6 +507,13 @@ def train_rllib(submodule, flags):
 
     # === 注册环境 + 自动注入 ITSPredictorWrapper ===
     create_env, gym_name = make_create_env(params=flow_params)
+
+    if use_vdn:
+        vdn_cpus = int(os.getenv("N_CPUS", "13"))
+        train_vdn_rllib(
+            flow_params, flags, create_env, gym_name, vdn_cpus
+        )
+        return
 
     if use_central_tl:
         def create_env_with_central(config=None):
