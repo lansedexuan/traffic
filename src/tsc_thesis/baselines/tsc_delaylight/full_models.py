@@ -89,23 +89,17 @@ class Inference_SCNN(BaseFeaturesExtractor):
         return features
 
     def SV1_judge(self, obs):
-        shape = obs.shape
-        batch = shape[0]
-        SV1 = torch.zeros(shape[0], shape[2]).to(device)
         SV1_temp = self._get_weight_sum(obs[:, :, :, 0].clone())
         phase_list = obs[:, -1, :, 6].clone()
-        for i in range(batch):
-            SV1[i] = phase_list[i] * SV1_temp[i]
-        return SV1
+        return phase_list * SV1_temp
 
     def phase_judge(self, obs):
-        shape = obs.shape
-        batch = shape[0]
-        phase_inf = torch.zeros(shape[0], shape[2]).to(device)
-        for i in range(batch):
-            phase_list = self.get_phase(self.action_space)
-            phase_inf[i] = self.action_judge(obs[i, :, :], phase_list)
-        return phase_inf
+        # obs: (B, 8 movements, 8 features); vectorized over batch/phases.
+        occupancy = obs[:, :, 1]
+        phase_masks = self.get_phase(self.action_space)
+        scores = occupancy @ phase_masks.T
+        best = torch.argmax(scores, dim=1)
+        return phase_masks[best]
 
     def get_phase(self, action_space):
         phases_6 = [
@@ -138,25 +132,15 @@ class Inference_SCNN(BaseFeaturesExtractor):
         return torch.Tensor(phase_list).to(device)
 
     def action_judge(self, obs, phase_list):
-        occupancy = obs[:, 1]
-        # obs[:, 6] is is_now_phase; the original code multiplies occupancy by
-        # the phase mask and picks the phase with the largest total occupancy.
-        occupancy = occupancy.reshape(-1)
-        occupancy_list = torch.zeros(phase_list.shape[0])
-        for i in range(phase_list.shape[0]):
-            occupancy_list[i] = (occupancy * phase_list[i]).sum()
-        action = torch.argmax(occupancy_list)
-        return phase_list[action]
+        occupancy = obs[:, 1].reshape(-1)
+        scores = (occupancy.unsqueeze(0) * phase_list).sum(dim=1)
+        return phase_list[torch.argmax(scores)]
 
     def _get_weight_sum(self, data):
         shape = data.shape
-        W = torch.arange(start=1, end=shape[1] + 1, step=1).to(device)
-        W_tensor = torch.zeros(shape[0:3]).to(device)
+        W = torch.arange(start=1, end=shape[1] + 1, step=1, device=data.device, dtype=data.dtype)
         W = W / ((shape[1] / 2) * (shape[1] + 1))
-        for i in range(0, len(W)):
-            W_tensor[:, i, :] = W[i]
-        data = data * W_tensor
-        return torch.sum(data, dim=1)
+        return (data * W.view(1, -1, 1)).sum(dim=1)
 
     def _get_conv_out(self, shape):
         o = self.view_conv(torch.zeros(1, *shape))
