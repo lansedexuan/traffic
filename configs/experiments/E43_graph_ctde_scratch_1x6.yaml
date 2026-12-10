@@ -1,0 +1,34 @@
+# E43: A1 parameter-shared graph attention actor + centralized critic, 1x6.
+# Same CoTV environment, pressure reward, binary switch action and 150-iter
+# budget as E00 s42; graph attention is the only architectural change.
+id: E43
+name: cotv_graph_ctde_scratch_1x6
+hypothesis: "A parameter-shared graph attention TL policy with a centralized critic improves 1x6 coordination (ATT/delay/TTC) over CoTV at equal 150-iter budget."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+  GRAPH_CTDE: "1"
+  GRAPH_CTDE_MAX_TL: "10"
+  GRAPH_CTDE_K: "4"
+  GRAPH_CTDE_NODE_DIM: "25"
+  GRAPH_CTDE_GLOBAL_PER_TL: "7"
+model:
+  predictor: none
+  integration: graph_ctde_scratch
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 9360
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "A1 pilot, 1 seed. Baseline E00 1x6 s42 clean (20 ep): ATT 65.71, delay_paper 8.86, TTC<3 64.75, throughput 1200, completion 240/240. Gate: throughput/completion unchanged; ATT <=63.74 or delay <=8.59 or TTC<3 <=62.81 (>=3% better), other two <=2% worse."

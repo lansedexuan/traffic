@@ -316,10 +316,15 @@ def train_rllib(submodule, flags):
     use_its = os.getenv("USE_ITS", "0") == "1"
     use_pfcc = os.getenv("PFCC", "0") == "1"
     use_graph_obs = os.getenv("GRAPH_OBS", "0") == "1"
+    use_graph_ctde = os.getenv("GRAPH_CTDE", "0") == "1"
     use_central_tl = os.getenv("CENTRAL_TL", "0") == "1"
     use_ctde = os.getenv("CTDE", "0") == "1"
     use_coop = os.getenv("COOP_REWARD", "0") == "1"
     use_aug_obs = os.getenv("ITS_USE_AUG_OBS", "1") == "1"   # 默认 1：按原来“拼接预测”模式
+    print(f"[wrappers] its={int(use_its)} pfcc={int(use_pfcc)} "
+          f"graph_obs={int(use_graph_obs)} graph_ctde={int(use_graph_ctde)} "
+          f"central_tl={int(use_central_tl)} ctde={int(use_ctde)} "
+          f"coop={int(use_coop)}")
     if use_pfcc and use_its:
         raise RuntimeError(
             "PFCC=1 and USE_ITS=1 are mutually exclusive; PFCC wraps the "
@@ -338,11 +343,17 @@ def train_rllib(submodule, flags):
         raise RuntimeError(
             "CTDE=1 is exclusive with PFCC/USE_ITS/GRAPH_OBS/CENTRAL_TL"
         )
+    if use_graph_ctde and (use_pfcc or use_its or use_graph_obs
+                           or use_central_tl or use_ctde or use_coop):
+        raise RuntimeError(
+            "GRAPH_CTDE=1 is exclusive with PFCC/USE_ITS/GRAPH_OBS/"
+            "CENTRAL_TL/CTDE/COOP_REWARD"
+        )
     if use_coop and (use_pfcc or use_its or use_graph_obs
-                     or use_central_tl or use_ctde):
+                     or use_central_tl or use_ctde or use_graph_ctde):
         raise RuntimeError(
             "COOP_REWARD=1 is exclusive with PFCC/USE_ITS/GRAPH_OBS/"
-            "CENTRAL_TL/CTDE"
+            "CENTRAL_TL/CTDE/GRAPH_CTDE"
         )
     if use_pfcc:
         rl_gamma = float(os.getenv("RL_GAMMA", "0.999"))
@@ -393,6 +404,25 @@ def train_rllib(submodule, flags):
             return env_wrapped
 
         register_env(gym_name, create_env_with_ctde)
+    elif use_graph_ctde:
+        def create_env_with_graph_ctde(config=None):
+            base_env = create_env(config)
+            from cotvts.control.graph_ctde import GraphCTDEWrapper
+            env_wrapped = GraphCTDEWrapper(
+                base_env,
+                max_tl=int(os.getenv("GRAPH_CTDE_MAX_TL", "10")),
+                k_neighbors=int(os.getenv("GRAPH_CTDE_K", "4")),
+                node_features=int(os.getenv("GRAPH_CTDE_NODE_DIM", "25")),
+                global_per_tl=int(
+                    os.getenv("GRAPH_CTDE_GLOBAL_PER_TL", "7")
+                ),
+            )
+            print(f"[GRAPH_CTDE] wrapped env {gym_name}; "
+                  f"obs_tl={env_wrapped.observation_space_tl.shape[0]} "
+                  f"k={env_wrapped.k} max_tl={env_wrapped.max_tl}")
+            return env_wrapped
+
+        register_env(gym_name, create_env_with_graph_ctde)
     elif use_coop:
         def create_env_with_coop(config=None):
             base_env = create_env(config)

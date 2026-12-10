@@ -378,6 +378,28 @@ if CTDE:
     print(f"[CTDE][obs_space] TL {obs_space_tl_base.shape[0]} + "
           f"{CTDE_GLOBAL_DIM} -> {obs_space_tl_eff.shape[0]}")
 
+# A1: parameter-shared graph attention actor + centralized critic.
+GRAPH_CTDE = os.getenv("GRAPH_CTDE", "0") == "1"
+if GRAPH_CTDE:
+    if (USE_ITS or os.getenv("GRAPH_OBS", "0") == "1"
+            or os.getenv("CENTRAL_TL", "0") == "1" or CTDE
+            or os.getenv("CTDE_LOCAL_ONLY", "0") == "1"
+            or os.getenv("COOP_REWARD", "0") == "1"):
+        raise ValueError(
+            "GRAPH_CTDE=1 is exclusive with USE_ITS/GRAPH_OBS/CENTRAL_TL/"
+            "CTDE/CTDE_LOCAL_ONLY/COOP_REWARD"
+        )
+    _g_max_tl = int(os.getenv("GRAPH_CTDE_MAX_TL", "10"))
+    _g_k = int(os.getenv("GRAPH_CTDE_K", "4"))
+    _g_node = int(os.getenv("GRAPH_CTDE_NODE_DIM", "25"))
+    _g_gpt = int(os.getenv("GRAPH_CTDE_GLOBAL_PER_TL", "7"))
+    GRAPH_CTDE_DIM = _g_node + _g_k * _g_node + _g_k + _g_max_tl * _g_gpt
+    obs_space_tl_eff = Box(
+        low=-np.inf, high=np.inf, shape=(GRAPH_CTDE_DIM,), dtype=np.float32
+    )
+    print(f"[GRAPH_CTDE][obs_space] TL obs={GRAPH_CTDE_DIM} "
+          f"(node={_g_node}, k={_g_k}, global={_g_max_tl * _g_gpt})")
+
 # Centralized TL actor: one global TL agent, padded canonical graph features.
 CENTRAL_TL = os.getenv("CENTRAL_TL", "0") == "1"
 if CENTRAL_TL:
@@ -482,6 +504,27 @@ if CTDE_LOCAL_ONLY:
         }},
     )
     print(f"[E38] local-only warm-start TL={_tl_ckpt} CAV={_cav_ckpt}")
+
+if GRAPH_CTDE:
+    from ray.rllib.models import ModelCatalog
+    from cotvts.policies.graph_ctde_model import GraphCTDEModel
+    ModelCatalog.register_custom_model("graph_ctde_tl", GraphCTDEModel)
+    POLICY_GRAPHS["tl"] = (
+        None, obs_space_tl_eff, act_space_tl,
+        {"model": {
+            "custom_model": "graph_ctde_tl",
+            "custom_model_config": {
+                "node_dim": _g_node,
+                "k_neighbors": _g_k,
+                "global_dim": _g_max_tl * _g_gpt,
+                "hidden": int(os.getenv("GRAPH_CTDE_HIDDEN", "64")),
+                "heads": int(os.getenv("GRAPH_CTDE_HEADS", "4")),
+                "layers": int(os.getenv("GRAPH_CTDE_LAYERS", "2")),
+            },
+        }},
+    )
+    print(f"[GRAPH_CTDE] TL policy: graph_ctde_tl, obs={GRAPH_CTDE_DIM}, "
+          f"action={act_space_tl}")
 
 def policy_mapping_fn(agent_id, episode=None, worker=None, **kwargs):
     if agent_id == "tl_global" or 'center' in agent_id:

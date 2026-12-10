@@ -1,0 +1,35 @@
+# E42: A1 parameter-shared graph attention actor + centralized critic, 1x1.
+# Same CoTV environment, pressure reward, binary switch action and 150-iter
+# budget as E00; only the TL policy/training architecture changes.  From
+# scratch (no warm-start) to keep the budget comparison clean.
+id: E42
+name: cotv_graph_ctde_scratch_1x1
+hypothesis: "A parameter-shared graph attention TL policy with a centralized critic matches or improves CoTV 1x1 at equal 150-iter budget without changing reward/action semantics."
+scenario: CoTV_grid
+ray_name: CoTV_1x1grid
+seeds: [42]
+num_steps: 150
+workers: 15
+env_vars:
+  USE_ITS: "0"
+  GRAPH_CTDE: "1"
+  GRAPH_CTDE_MAX_TL: "10"
+  GRAPH_CTDE_K: "4"
+  GRAPH_CTDE_NODE_DIM: "25"
+  GRAPH_CTDE_GLOBAL_PER_TL: "7"
+model:
+  predictor: none
+  integration: graph_ctde_scratch
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 10800
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "A1 pilot, 1 seed. Baseline E00 1x1 s42 clean (20 ep): ATT 48.66, delay_paper 7.75, TTC<3 34.75, throughput 350, completion 70/70. Gate: throughput/completion unchanged; ATT <=47.20 or delay <=7.52 or TTC<3 <=33.71 (>=3% better), other two <=2% worse."

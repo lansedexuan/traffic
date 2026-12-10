@@ -406,6 +406,7 @@ def main() -> int:
     use_its = os.getenv("USE_ITS", "0") == "1"
     use_pfcc = os.getenv("PFCC", "0") == "1"
     use_graph_obs = os.getenv("GRAPH_OBS", "0") == "1"
+    use_graph_ctde = os.getenv("GRAPH_CTDE", "0") == "1"
     use_central_tl = os.getenv("CENTRAL_TL", "0") == "1"
     use_ctde = os.getenv("CTDE", "0") == "1"
     if use_pfcc and use_its:
@@ -416,8 +417,12 @@ def main() -> int:
         raise RuntimeError("CENTRAL_TL=1 is exclusive with other wrappers")
     if use_ctde and (use_pfcc or use_its or use_graph_obs or use_central_tl):
         raise RuntimeError("CTDE=1 is exclusive with other wrappers")
+    if use_graph_ctde and (use_pfcc or use_its or use_graph_obs
+                           or use_central_tl or use_ctde):
+        raise RuntimeError("GRAPH_CTDE=1 is exclusive with other wrappers")
     print(f"[eval] USE_ITS={int(use_its)}, PFCC={int(use_pfcc)}, "
-          f"GRAPH_OBS={int(use_graph_obs)}, CENTRAL_TL={int(use_central_tl)}, "
+          f"GRAPH_OBS={int(use_graph_obs)}, GRAPH_CTDE={int(use_graph_ctde)}, "
+          f"CENTRAL_TL={int(use_central_tl)}, "
           f"CTDE={int(use_ctde)}, H_USED={os.getenv('ITS_H_USED', '3')}")
 
     def make_eval_env(seed: int):
@@ -457,6 +462,17 @@ def main() -> int:
             env = GraphObsWrapper(
                 base,
                 n_features=int(os.getenv("GRAPH_OBS_DIM", "7")),
+            )
+        elif use_graph_ctde:
+            from cotvts.control.graph_ctde import GraphCTDEWrapper
+            env = GraphCTDEWrapper(
+                base,
+                max_tl=int(os.getenv("GRAPH_CTDE_MAX_TL", "10")),
+                k_neighbors=int(os.getenv("GRAPH_CTDE_K", "4")),
+                node_features=int(os.getenv("GRAPH_CTDE_NODE_DIM", "25")),
+                global_per_tl=int(
+                    os.getenv("GRAPH_CTDE_GLOBAL_PER_TL", "7")
+                ),
             )
         elif use_pfcc:
             from cotvts.control.pfcc_wrapper import PFCCWrapper
