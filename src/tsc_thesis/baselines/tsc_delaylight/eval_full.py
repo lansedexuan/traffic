@@ -63,6 +63,12 @@ def main() -> int:
     ap.add_argument("--tag", required=True)
     args = ap.parse_args()
 
+    # tshub logs every simulation step at INFO; silence for batch evaluation.
+    from loguru import logger
+
+    logger.remove()
+    logger.add(sys.stderr, level="WARNING")
+
     out_dir = ROOT / "artifacts" / "tscdl" / "eval_full" / args.tag
     out_dir.mkdir(parents=True, exist_ok=True)
     net = args.net or SCENARIOS[args.scenario]["default_net"]
