@@ -38,6 +38,8 @@ for _p in (ROOT / "src", ROOT, ROOT / "flow", ROOT / "flow" / "examples"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from cotvts.control.features import build_tl_out_edge_map  # noqa: E402
+
 CMD_LOAD_SIMSTATE = 0x96
 
 
@@ -93,6 +95,20 @@ def _raw_features(api, env, tl_ids, edge_map, n_edges, c_pa, num_observed):
         out += block
     # ``c_pa`` is per-agent; the concatenated vector covers every TL.
     return np.asarray(out, dtype=np.float32)[:c_pa * len(tl_ids)]
+
+
+def _pressure_from_api(api, tl_ids, edge_map, out_map, w_max):
+    """CoTV pressure (out_count - in_count) / w_max for every TL."""
+    counts = {}
+    for vid in api.vehicle.getIDList():
+        road = api.vehicle.getRoadID(vid)
+        counts[road] = counts.get(road, 0) + 1
+    out = []
+    for aid in tl_ids:
+        inc = sum(counts.get(e, 0) for e in edge_map.get(aid, []))
+        outs = sum(counts.get(e, 0) for e in out_map.get(aid, []))
+        out.append((outs - inc) / float(w_max))
+    return np.asarray(out, dtype=np.float32)
 
 
 def _is_green(env, api, tl_ids, i) -> bool:
@@ -213,11 +229,12 @@ def _restore(env, snap):
         setattr(env, n, np.array(v, copy=True))
 
 
-def _branch(api, env, tl_ids, edge_map, n_edges, c_pa, num_observed,
-            tl_index, action, horizon, skip, path, snap):
+def _branch(api, env, tl_ids, edge_map, out_map, w_max, n_edges, c_pa,
+            num_observed, tl_index, action, horizon, skip, path, snap):
     _load(api, path)
     _restore(env, snap)
     frames = []
+    pressures = []
     for f in range(horizon):
         for sub in range(skip):
             for i in range(len(tl_ids)):
@@ -228,7 +245,10 @@ def _branch(api, env, tl_ids, edge_map, n_edges, c_pa, num_observed,
         frames.append(_raw_features(
             api, env, tl_ids, edge_map, n_edges, c_pa, num_observed
         ))
-    return np.stack(frames, axis=0)
+        pressures.append(_pressure_from_api(
+            api, tl_ids, edge_map, out_map, w_max
+        ))
+    return np.stack(frames, axis=0), np.stack(pressures, axis=0)
 
 
 def main() -> int:
@@ -279,6 +299,7 @@ def main() -> int:
 
     state_path = str(Path(tempfile.gettempdir()) / "cotvts_cf_state.xml")
     Xs, Ys, As, pair_ids, branches, ep_ids = [], [], [], [], [], []
+    Ps, P0s = [], []
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     partial_path = out_path.with_suffix(".partial.npz")
@@ -293,8 +314,8 @@ def main() -> int:
         if not Xs:
             return
         X_arr = np.stack(Xs, axis=0)
-        np.savez_compressed(
-            path, X=X_arr, Y=np.stack(Ys, axis=0),
+        payload = dict(
+            X=X_arr, Y=np.stack(Ys, axis=0),
             A=np.stack(As, axis=0),
             pair_id=np.asarray(pair_ids, dtype=np.int64),
             branch=np.asarray(branches, dtype=np.int8),
@@ -310,6 +331,10 @@ def main() -> int:
             feature_version="v2",
             tl_ids=",".join(str(t) for t in tl_ids),
         )
+        if Ps:
+            payload["P"] = np.stack(Ps, axis=0)
+            payload["P0"] = np.stack(P0s, axis=0)
+        np.savez_compressed(path, **payload)
 
     reporter = None
     try:
@@ -333,6 +358,17 @@ def main() -> int:
         tl_ids = [str(t) for t in mod._resolve_tl_ids(env, obs)]
         tl_set = set(tl_ids)
         edge_map = mod._build_tl_edge_map(env, tl_ids)
+        out_map = build_tl_out_edge_map(env, tl_ids, edge_map)
+        if not out_map and hasattr(env, "mapping_out"):
+            out_map = {str(k): list(v) for k, v in env.mapping_out.items()}
+        edge_lengths = []
+        for edges in list(edge_map.values()) + list(out_map.values()):
+            for e in edges:
+                try:
+                    edge_lengths.append(float(env.k.network.edge_length(e)))
+                except Exception:
+                    pass
+        w_max = max(1.0, (max(edge_lengths) if edge_lengths else 7.5) / 7.5)
         n_edges = int(
             args.num_local_edges
             or getattr(env, "num_local_edges", 0)
@@ -381,15 +417,18 @@ def main() -> int:
                     tl_indices = [int(rng.choice(green_indices))]
                 snap = _snapshot(env)
                 _save_and_patch(api, state_path)
+                p_now = _pressure_from_api(
+                    api, tl_ids, edge_map, out_map, w_max
+                )
                 X = np.stack(list(hist), axis=0).astype(np.float32)
                 start = len(Xs)
                 try:
                     for tl_index in tl_indices:
                         for b in (0, 1):
-                            Y = _branch(
-                                api, env, tl_ids, edge_map, n_edges, c_pa,
-                                num_observed, tl_index, b, args.H, args.skip,
-                                state_path, snap,
+                            Y, Pp = _branch(
+                                api, env, tl_ids, edge_map, out_map, w_max,
+                                n_edges, c_pa, num_observed, tl_index, b,
+                                args.H, args.skip, state_path, snap,
                             )
                             A = np.zeros((args.H, n_actions),
                                          dtype=np.float32)
@@ -397,6 +436,8 @@ def main() -> int:
                             Xs.append(X)
                             Ys.append(Y.astype(np.float32))
                             As.append(A)
+                            Ps.append(Pp.astype(np.float32))
+                            P0s.append(p_now.astype(np.float32))
                             pair_ids.append(ep * len(tl_ids) + tl_index)
                             branches.append(b)
                             ep_ids.append(ep)
@@ -408,6 +449,7 @@ def main() -> int:
                     # the already collected episodes.
                     del Xs[start:], Ys[start:], As[start:]
                     del pair_ids[start:], branches[start:], ep_ids[start:]
+                    del Ps[start:], P0s[start:]
                     print(f"[cf] episode {ep + 1}: branch failed, "
                           f"skipped: {exc}")
                 _save(partial_path)

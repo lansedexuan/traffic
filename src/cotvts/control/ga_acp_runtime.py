@@ -35,6 +35,7 @@ class GAACPRuntime:
         # train.py fits this on validation and applies it in offline metrics.
         # Runtime must use the same calibration or PFCC sees a different model.
         self.residual_scale = payload.get("residual_scale")
+        self.pressure_norm = payload.get("pressure_norm")
         # Control-oriented diagnostics can keep queue predictions uncalibrated:
         # MAE calibration often sets queue alpha=0, which makes lookahead
         # action-blind.  The default preserves offline-metric calibration.
@@ -120,6 +121,46 @@ class GAACPRuntime:
         mean = self._apply_residual_scale(mean, base)
         quant = self._apply_residual_scale(quant, base)
         return mean, quant
+
+    @torch.no_grad()
+    def predict_pressure(self, x: np.ndarray,
+                         actions: Optional[np.ndarray] = None
+                         ) -> np.ndarray:
+        """Return predicted pressure ``[B,H,n_tl]`` from the pressure head."""
+        x = np.asarray(x, dtype=np.float32)
+        if x.ndim == 2:
+            x = x[None]
+        b = x.shape[0]
+        if actions is None:
+            actions = np.zeros(
+                (b, self.config.horizon, self.config.n_actions),
+                dtype=np.float32,
+            )
+        actions = np.asarray(actions, dtype=np.float32)
+        if actions.ndim == 2:
+            actions = actions[None]
+        if actions.shape[0] == 1 and b > 1:
+            actions = np.repeat(actions, b, axis=0)
+        if actions.shape != (b, self.config.horizon, self.config.n_actions):
+            raise ValueError(
+                f"actions shape {actions.shape} != "
+                f"{(b, self.config.horizon, self.config.n_actions)}"
+            )
+        xn = (x - self.norm["mean"]) / self.norm["std"]
+        an = (actions - self.action_norm["mean"]) / self.action_norm["std"]
+        out = self.model(
+            torch.from_numpy(xn).to(self.device),
+            torch.from_numpy(an).to(self.device),
+        )
+        if out.aux is None or "pressure" not in out.aux:
+            raise RuntimeError(
+                "checkpoint has no pressure head; train with --pressure-weight"
+            )
+        pred = out.aux["pressure"].cpu().numpy()
+        if self.pressure_norm is not None:
+            pred = (pred * float(self.pressure_norm["std"])
+                    + float(self.pressure_norm["mean"]))
+        return pred
 
     def queue_indices(self) -> list[int]:
         """Channel indices of the queue feature for the collector layout."""

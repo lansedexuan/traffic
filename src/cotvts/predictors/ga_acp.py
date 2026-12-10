@@ -48,6 +48,8 @@ class GAACPConfig:
     use_action: bool = True
     causal_action: bool = True
     residual: bool = False
+    # Optional pressure head: predicts [B,H,n_tl] pressure (out-in)/w_max.
+    pressure_dim: int = 0
 
     def __post_init__(self):
         self.quantiles = tuple(float(q) for q in self.quantiles)
@@ -115,6 +117,10 @@ class GAACP(nn.Module):
         self.out = nn.Linear(
             c.d_model, c.input_dim * len(c.quantiles)
         )
+        self.pressure_out = (
+            nn.Linear(c.d_model, c.pressure_dim)
+            if c.pressure_dim > 0 else None
+        )
         if c.residual:
             # Start from exact persistence; the network only learns the delta.
             nn.init.zeros_(self.out.weight)
@@ -178,7 +184,13 @@ class GAACP(nn.Module):
             base = x[:, -1, :].unsqueeze(1).unsqueeze(-1)  # [B,1,C,1]
             quantiles = quantiles + base
         mean = quantiles[..., median_index(c.quantiles)]
-        return ForecastOutput(mean=mean, quantiles=quantiles)
+        aux = None
+        if self.pressure_out is not None:
+            pressure = self.pressure_out(ctx).view(
+                b, c.horizon, c.pressure_dim
+            )
+            aux = {"pressure": pressure}
+        return ForecastOutput(mean=mean, quantiles=quantiles, aux=aux)
 
     def save(self, path: str) -> None:
         torch.save(

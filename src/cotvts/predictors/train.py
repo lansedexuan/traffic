@@ -252,6 +252,8 @@ def train_ga_acp(
     use_action: bool = True,
     residual: bool = True,
     calibrate: bool = True,
+    pressure_weight: float = 0.0,
+    init_ckpt: Optional[str] = None,
     seed: int = 42,
     device: Optional[str] = None,
 ):
@@ -269,9 +271,30 @@ def train_ga_acp(
         raise ValueError(f"A shape {A.shape} incompatible with X/Y")
     n_actions = int(A.shape[2])
 
+    P = None
+    with np.load(data_path) as _d:
+        if "P" in _d.files:
+            P = np.asarray(_d["P"], dtype=np.float32)
+    if P is not None and (P.ndim != 3 or P.shape[0] != N
+                          or P.shape[1] != H or P.shape[2] != n_tl):
+        raise ValueError(
+            f"P shape {P.shape} incompatible with (N,H,n_tl)="
+            f"({N},{H},{n_tl})"
+        )
+    pressure_dim = int(P.shape[2]) if P is not None else 0
+    if pressure_weight <= 0.0:
+        pressure_dim = 0
+
     train_mask, val_mask = _split_masks(N, val_frac, meta.get("episode_ids"))
     Xtr, Ytr, Atr = X[train_mask], Y[train_mask], A[train_mask]
     Xva, Yva, Ava = X[val_mask], Y[val_mask], A[val_mask]
+    Ptr = P[train_mask] if pressure_dim > 0 else None
+    pressure_norm = None
+    if Ptr is not None:
+        p_mean = float(Ptr.mean())
+        p_std = float(max(Ptr.std(), 1e-3))
+        Ptr = (Ptr - p_mean) / p_std
+        pressure_norm = {"mean": p_mean, "std": p_std}
 
     mean = Xtr.reshape(-1, C).mean(axis=0)
     std = np.maximum(Xtr.reshape(-1, C).std(axis=0), 1e-3)
@@ -292,14 +315,29 @@ def train_ga_acp(
         n_actions=n_actions, d_model=d_model, n_heads=n_heads,
         num_layers=num_layers, dropout=dropout,
         use_graph=use_graph, use_action=use_action, residual=residual,
+        pressure_dim=pressure_dim,
     )
     model = GAACP(cfg).to(device)
+    if init_ckpt:
+        payload = torch.load(
+            init_ckpt, map_location=device, weights_only=False
+        )
+        missing, unexpected = model.load_state_dict(
+            payload["state_dict"], strict=False
+        )
+        print(
+            f"[ga_acp] warm-start {init_ckpt}: "
+            f"missing={list(missing)} unexpected={list(unexpected)}"
+        )
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
 
-    ds = TensorDataset(
+    tensors = [
         torch.from_numpy(Xtr_n), torch.from_numpy(Ytr_n),
         torch.from_numpy(Atr_n),
-    )
+    ]
+    if Ptr is not None:
+        tensors.append(torch.from_numpy(Ptr))
+    ds = TensorDataset(*tensors)
     dl = DataLoader(ds, batch_size=batch_size, shuffle=True, drop_last=False)
 
     best_val = None
@@ -320,10 +358,19 @@ def train_ga_acp(
         model.train()
         total = 0.0
         n_seen = 0
-        for xb, yb, ab in dl:
+        for batch in dl:
+            pb = None
+            if len(batch) == 4:
+                xb, yb, ab, pb = batch
+            else:
+                xb, yb, ab = batch
             xb = xb.to(device); yb = yb.to(device); ab = ab.to(device)
             out = model(xb, ab)
             loss = pinball_loss(out.quantiles, yb, cfg.quantiles)
+            if pb is not None and pressure_weight > 0:
+                pb = pb.to(device)
+                pred_p = out.aux["pressure"]
+                loss = loss + pressure_weight * ((pred_p - pb) ** 2).mean()
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -396,6 +443,7 @@ def train_ga_acp(
         "state_dict": model.state_dict(),
         "norm": {"mean": mean, "std": std},
         "action_norm": {"mean": a_mean, "std": a_std},
+        "pressure_norm": pressure_norm,
         "meta": meta,
         "val_frac": val_frac,
         "residual_scale": scale,

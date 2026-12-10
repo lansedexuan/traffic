@@ -57,6 +57,9 @@ def main() -> int:
     p.add_argument("--target-tl-queue", action="store_true",
                    help="paired metric: compare only the intervened TL's "
                         "queue channels (pair_id %% n_tl), not all queues")
+    p.add_argument("--pressure", action="store_true",
+                   help="also evaluate the model's pressure head against "
+                        "the npz P/P0 labels")
     p.add_argument("--out-json", default=None)
     args = p.parse_args()
 
@@ -152,6 +155,69 @@ def main() -> int:
                 "actual_diff_mean": float(act_d.mean()),
             }
         out["paired"] = paired
+
+    if args.pressure:
+        with np.load(args.data) as d:
+            if "P" not in d.files or "P0" not in d.files:
+                raise RuntimeError(
+                    "--pressure requires P and P0 in the npz; recollect "
+                    "with scripts/collect_counterfactual.py"
+                )
+            P = np.asarray(d["P"], dtype=np.float32)          # [N,H,n_tl]
+            P0 = np.asarray(d["P0"], dtype=np.float32)        # [N,n_tl]
+        if P.shape[2] <= tl_index:
+            raise ValueError(
+                f"pressure head has {P.shape[2]} TLs, tl_index={tl_index}"
+            )
+        pred0 = rt.predict_pressure(X, a0)[:, :, tl_index]
+        pred1 = rt.predict_pressure(X, a1)[:, :, tl_index]
+        pred = (pred1 - pred0).mean(axis=1)
+        actual = (P[:, :, tl_index] - P0[:, tl_index][:, None]).mean(axis=1)
+        p_corr = (float(np.corrcoef(pred, actual)[0, 1])
+                  if pred.std() > 0 and actual.std() > 0 else 0.0)
+        out["pressure"] = {
+            "corr": p_corr,
+            "sign_accuracy": float(np.mean(
+                np.sign(pred) == np.sign(actual)
+            )),
+            "pred_mean": float(pred.mean()),
+            "actual_mean": float(actual.mean()),
+            "pred_std": float(pred.std()),
+            "actual_std": float(actual.std()),
+            "n": int(len(pred)),
+        }
+        # Per-row prediction under the realised branch; paired contrast.
+        realised = np.where(
+            A[:, 0, tl_index][:, None, None] > 0.5,
+            pred1[:, :, None], pred0[:, :, None],
+        ).reshape(len(X), -1)
+        pair_path = Path(args.data)
+        with np.load(pair_path) as d:
+            pair_ids_p = (np.asarray(d["pair_id"], dtype=np.int64)
+                          if "pair_id" in d.files else None)
+        if pair_ids_p is not None:
+            pd_, ad_ = [], []
+            for pid in np.unique(pair_ids_p):
+                rows = np.where(pair_ids_p == pid)[0]
+                if len(rows) != 2:
+                    continue
+                i0, i1 = rows[0], rows[1]
+                pd_.append(float(realised[i1].mean()
+                                 - realised[i0].mean()))
+                ad_.append(float(P[i1, :, tl_index].mean()
+                                 - P[i0, :, tl_index].mean()))
+            pd_ = np.asarray(pd_, dtype=np.float32)
+            ad_ = np.asarray(ad_, dtype=np.float32)
+            out["pressure"]["paired"] = {
+                "corr": (float(np.corrcoef(pd_, ad_)[0, 1])
+                         if pd_.std() > 0 and ad_.std() > 0 else 0.0),
+                "sign_accuracy": float(np.mean(
+                    np.sign(pd_) == np.sign(ad_)
+                )),
+                "n_pairs": int(len(pd_)),
+                "pred_diff_mean": float(pd_.mean()),
+                "actual_diff_mean": float(ad_.mean()),
+            }
 
     out["tl_index"] = tl_index
     print(json.dumps(out, indent=2))
