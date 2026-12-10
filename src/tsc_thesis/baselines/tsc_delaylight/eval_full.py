@@ -97,6 +97,7 @@ def main() -> int:
         vec.training = False
         vec.norm_reward = False
         model = PPO.load(args.model, env=vec, device="cpu")
+        vec.seed(seed)
         obs = vec.reset()
         done = np.array([False])
         while not bool(done[0]):
