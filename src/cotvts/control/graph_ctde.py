@@ -46,12 +46,20 @@ class GraphCTDEWrapper(MultiAgentEnv):
 
     def __init__(self, env, max_tl: int = 10, k_neighbors: int = 4,
                  node_features: int = NODE_FEATURES,
+                 use_base_obs: bool = False, base_dim: int = 29,
                  global_per_tl: int = GLOBAL_PER_TL):
         object.__setattr__(self, "env", env)
         super().__init__()
         self.max_tl = int(max_tl)
         self.k = int(k_neighbors)
-        self.node_dim = int(node_features)
+        self.canonical_dim = int(node_features)
+        self.use_base_obs = bool(use_base_obs)
+        self.base_dim = int(base_dim)
+        # A1: 25 canonical features. A1.1: + CoTV's raw TL observation
+        # (27 for 1x6, 29 for 1x1), padded/truncated to base_dim.
+        self.node_dim = self.canonical_dim + (
+            self.base_dim if self.use_base_obs else 0
+        )
         self.global_per_tl = int(global_per_tl)
         if self.global_per_tl != GLOBAL_PER_TL:
             raise ValueError(
@@ -238,7 +246,15 @@ class GraphCTDEWrapper(MultiAgentEnv):
         feats = {}
         stats = {}
         for aid in self._tl_ids:
-            feats[aid], stats[aid] = self._tl_features(aid)
+            canonical, stats[aid] = self._tl_features(aid)
+            if self.use_base_obs:
+                raw = np.asarray(obs.get(aid, []), np.float32).ravel()
+                base = np.zeros(self.base_dim, np.float32)
+                n = min(raw.size, self.base_dim)
+                base[:n] = raw[:n]
+                feats[aid] = np.concatenate([canonical, base])
+            else:
+                feats[aid] = canonical
 
         glob = np.zeros(self.global_dim, np.float32)
         for i, aid in enumerate(self._tl_ids[:self.max_tl]):

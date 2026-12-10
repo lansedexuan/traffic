@@ -412,7 +412,13 @@ def train_rllib(submodule, flags):
                 base_env,
                 max_tl=int(os.getenv("GRAPH_CTDE_MAX_TL", "10")),
                 k_neighbors=int(os.getenv("GRAPH_CTDE_K", "4")),
-                node_features=int(os.getenv("GRAPH_CTDE_NODE_DIM", "25")),
+                node_features=int(
+                    os.getenv("GRAPH_CTDE_CANONICAL_DIM", "25")
+                ),
+                use_base_obs=os.getenv(
+                    "GRAPH_CTDE_BASE_OBS", "0"
+                ) == "1",
+                base_dim=int(os.getenv("GRAPH_CTDE_BASE_DIM", "29")),
                 global_per_tl=int(
                     os.getenv("GRAPH_CTDE_GLOBAL_PER_TL", "7")
                 ),

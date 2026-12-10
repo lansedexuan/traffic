@@ -135,6 +135,44 @@ def test_wrapper_shapes_masks_and_global():
     assert obs2["rl_0"].shape == (27,)
 
 
+def _parse_base(obs, node_dim=54, k=4, global_dim=70):
+    end_self = node_dim
+    end_nbr = end_self + k * node_dim
+    end_mask = end_nbr + k
+    return {
+        "self": obs[:end_self],
+        "nbr": obs[end_self:end_nbr].reshape(k, node_dim),
+        "mask": obs[end_nbr:end_mask],
+        "global": obs[end_mask:end_mask + global_dim],
+    }
+
+
+def test_wrapper_base_obs_layout():
+    env = _FakeEnv()
+    wrapped = GraphCTDEWrapper(
+        env, max_tl=10, k_neighbors=4, use_base_obs=True, base_dim=29
+    )
+    ret = wrapped.reset()
+    obs = ret[0] if isinstance(ret, tuple) else ret
+    assert obs["tl0"].shape == (344,)
+    assert tuple(wrapped.observation_space_tl.shape) == (344,)
+
+    p0 = _parse_base(obs["tl0"])
+    p1 = _parse_base(obs["tl1"])
+    p2 = _parse_base(obs["tl2"])
+    # Base slice: CoTV raw obs (27) + two padded zeros.
+    np.testing.assert_allclose(p0["self"][25:52], np.zeros(27, np.float32))
+    np.testing.assert_allclose(p1["self"][25:52], np.ones(27, np.float32))
+    np.testing.assert_allclose(
+        p2["self"][25:52], np.full(27, 2.0, np.float32)
+    )
+    assert np.all(p0["self"][52:54] == 0.0)
+    # Neighbour token 0 is the neighbour's complete 54-d node feature.
+    np.testing.assert_allclose(p0["nbr"][0], p1["self"])
+    np.testing.assert_allclose(p1["nbr"][1], p2["self"])
+    assert p0["mask"].tolist() == [1.0, 0.0, 0.0, 0.0]
+
+
 def _model():
     cfg = {
         "custom_model_config": {
@@ -178,6 +216,36 @@ def test_model_forward_finite_and_actor_ignores_global():
     assert torch.allclose(logits, logits2, atol=1e-6)
     value2 = model.value_function()
     assert not torch.allclose(value, value2, atol=1e-6)
+
+
+def test_model_base_obs_forward_finite_and_actor_ignores_global():
+    cfg = {
+        "custom_model_config": {
+            "node_dim": 54,
+            "k_neighbors": 4,
+            "global_dim": 70,
+            "hidden": 64,
+            "heads": 4,
+            "layers": 2,
+        }
+    }
+    model = GraphCTDEModel(
+        Box(low=-np.inf, high=np.inf, shape=(344,), dtype=np.float32),
+        Discrete(2),
+        2,
+        cfg,
+        "graph_ctde_tl",
+    )
+    x = torch.randn(4, 344)
+    logits, _ = _call(model, x)
+    value = model.value_function()
+    assert logits.shape == (4, 2)
+    assert torch.isfinite(logits).all() and torch.isfinite(value).all()
+    # Global block starts at 54 + 4*54 + 4 = 274.
+    x2 = x.clone()
+    x2[:, 274:] = torch.randn(4, 70)
+    logits2, _ = _call(model, x2)
+    assert torch.allclose(logits, logits2, atol=1e-6)
 
 
 def test_model_all_neighbours_masked_is_finite():

@@ -1,0 +1,42 @@
+# E44 / A1.1: parameter-shared graph attention + centralized critic, with the
+# raw CoTV TL observation appended to every node feature.
+#
+# A1 (E43) lost information by replacing CoTV's 27-d local observation with a
+# 25-d canonical aggregate.  A1.1 keeps the canonical features and appends the
+# exact CoTV TL observation (27-d for 1x6, padded to 29), giving a 54-d node.
+# Everything else (graph attention, CTDE critic, actions, pressure reward,
+# 150-iter budget, seeds) is unchanged.  One-shot 1x6 test.
+id: E44
+name: cotv_graph_ctde_baseobs_1x6
+hypothesis: "Restoring CoTV's raw local TL observation inside each graph node recovers the efficiency lost by A1 and lets graph coordination beat CoTV at equal 150-iter budget."
+scenario: CoTV_grid_16
+ray_name: CoTV_1x6grid
+seeds: [42]
+num_steps: 150
+workers: 13
+env_vars:
+  USE_ITS: "0"
+  GRAPH_CTDE: "1"
+  GRAPH_CTDE_MAX_TL: "10"
+  GRAPH_CTDE_K: "4"
+  GRAPH_CTDE_CANONICAL_DIM: "25"
+  GRAPH_CTDE_BASE_OBS: "1"
+  GRAPH_CTDE_BASE_DIM: "29"
+  GRAPH_CTDE_NODE_DIM: "54"
+  GRAPH_CTDE_GLOBAL_PER_TL: "7"
+model:
+  predictor: none
+  integration: graph_ctde_baseobs_scratch
+  two_branch: false
+rl:
+  algo: PPO
+  lr: 1.0e-4
+  gamma: 0.999
+  train_batch_size: 9360
+  sgd_minibatch_size: 4096
+  num_sgd_iter: 10
+eval:
+  episodes: 20
+  seeds: [1001, 1002, 1003, 1004, 1005]
+  deterministic: true
+notes: "A1.1 one-shot 1x6 pilot, 1 seed. Baseline E00 1x6 s42 clean (20 ep): ATT 65.71, delay_paper 8.86, TTC<3 64.75, throughput 1200, completion 240/240. Gate: throughput/completion unchanged; ATT <=63.74 or delay <=8.59 or TTC<3 <=62.81 (>=3% better), other two <=2% worse. A1 E43 reference: ATT 67.90, delay 11.05, TTC<3 149.45."
