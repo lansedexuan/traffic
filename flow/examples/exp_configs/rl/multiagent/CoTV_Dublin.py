@@ -54,9 +54,9 @@ except Exception:
     pass
 
 # ====== 路径常量（模块级；不要放进 flow_params 里）======
-NET   = "/home/dk/ZYXProjects/cotvts/scenarios/CoTV/Dublin/selected.net.xml"
-ROU   = "/home/dk/ZYXProjects/cotvts/scenarios/CoTV/Dublin/dublin_clip_rl.rou.xml"
-VTYPE = "/home/dk/ZYXProjects/cotvts/scenarios/CoTV/Dublin/rl_vtypes.add.xml"
+NET   = "/home/dk/ZYXProjects/tsc_thesis/scenarios/CoTV/Dublin/selected.net.xml"
+ROU   = "/home/dk/ZYXProjects/tsc_thesis/scenarios/CoTV/Dublin/dublin_clip_rl.rou.xml"
+VTYPE = "/home/dk/ZYXProjects/tsc_thesis/scenarios/CoTV/Dublin/rl_vtypes.add.xml"
 
 ############################################################
 

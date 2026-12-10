@@ -34,6 +34,16 @@ ROW_RE = re.compile(
     r"^\s*(\d+)\s*\|\s*([\d.]+)\s*\|\s*(-?[\d.]+)\s*\|\s*(-?[\d.]+)\s*"
     r"\|\s*(-?[\d.]+)\s*\|\s*([\d.]+)"
 )
+UNICORN_LOGS = ROOT / "artifacts" / "unicorn_repro"
+UNICORN_PARAMS = ROOT / "external" / "phase0" / "Unicorn" / "parameters.py"
+UNICORN_RE = re.compile(
+    r"(\d+)\s*\|\s*Reward:\s*([-+]?\d*\.?\d+),\s*Length:\s*(\d+),"
+    r"\s*Run Time:\s*([\d.]+)\s*s"
+)
+TSCDL_LOGS = ROOT / "artifacts" / "tscdl"
+TSCDL_TOTAL_RE = re.compile(r"\|\s*total_timesteps\s*\|\s*(\d+)\s*\|")
+TSCDL_REW_RE = re.compile(r"\|\s*ep_rew_mean\s*\|\s*(-?[\d.]+)\s*\|")
+TSCDL_FPS_RE = re.compile(r"\|\s*fps\s*\|\s*(\d+)\s*\|")
 
 
 def _fmt_duration(seconds: float) -> str:
@@ -168,6 +178,138 @@ def _rl_fallback(stale_s: float) -> list[dict]:
     return entries
 
 
+def _unicorn_params() -> tuple[int, int]:
+    """Read MAX_EPISODES / NUM_META_AGENTS from the vendored Unicorn params."""
+    try:
+        text = UNICORN_PARAMS.read_text(encoding="utf-8", errors="replace")
+        max_ep = int(re.search(r"MAX_EPISODES\s*=\s*(\d+)", text).group(1))
+        workers = int(re.search(r"NUM_META_AGENTS\s*=\s*(\d+)", text).group(1))
+        return max_ep, max(workers, 1)
+    except Exception:
+        return 0, 1
+
+
+def _unicorn_entries(stale_s: float) -> list[dict]:
+    """Progress for external Unicorn reproductions (artifacts/unicorn_repro/*.log).
+
+    Unicorn prints one line per worker episode:
+        ``0 | Reward: -13.6, Length: 240, Run Time: 23.2 s``
+    and one ``Finish updating the network`` per PPO update (NUM_META_AGENTS
+    episodes per update).  ``MAX_EPISODES`` in parameters.py counts updates.
+    """
+    if not UNICORN_LOGS.exists():
+        return []
+    total, workers = _unicorn_params()
+    entries = []
+    for log in sorted(UNICORN_LOGS.glob("*.log*"),
+                      key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            age = time.time() - log.stat().st_mtime
+            text = ANSI_RE.sub("", log.read_text(encoding="utf-8",
+                                                 errors="replace"))
+        except OSError:
+            continue
+        matches = list(UNICORN_RE.finditer(text))
+        updates = text.count("Finish updating the network")
+        if not matches and updates == 0:
+            continue
+        # Episode lines arrive before the corresponding PPO update line; use
+        # episodes/workers as a live estimate so the bar moves immediately.
+        done = max(updates, len(matches) // workers)
+        if total > 0:
+            done = min(done, total)
+        finished = total > 0 and updates >= total
+        if age > stale_s and not finished:
+            continue
+        recent = matches[-min(len(matches), 50):]
+        reward = (sum(float(m.group(2)) for m in recent) / len(recent)
+                  if recent else None)
+        run_time = (sum(float(m.group(4)) for m in recent) / len(recent)
+                    if recent else None)
+        # Prefer the launcher-written start timestamp so ETA includes the
+        # (often dominant) PPO update, not just rollout time.
+        elapsed = None
+        start_file = Path(str(log) + ".start")
+        if start_file.exists():
+            try:
+                elapsed = time.time() - float(
+                    start_file.read_text(encoding="utf-8").strip())
+            except Exception:
+                elapsed = None
+        if elapsed is None or elapsed <= 0:
+            elapsed = (run_time * done) if run_time else 0.0
+        entries.append({
+            "name": log.stem,
+            "kind": "unicorn",
+            "done": done,
+            "total": total,
+            "unit": "iter",
+            "status": "finished" if finished else "running",
+            "elapsed_s": elapsed,
+            "updated_ts": time.time() - age,
+            "metrics": {
+                "reward_mean": reward,
+                "run_time_s": run_time,
+                "episodes": len(matches),
+            },
+            "_source": "unicorn.log",
+            "_age": age,
+        })
+    return entries
+
+
+def _tscdl_total_from_name(name: str) -> int:
+    m = re.search(r"(\d+)k", name, re.I)
+    return int(m.group(1)) * 1000 if m else 0
+
+
+def _tscdl_entries(stale_s: float) -> list[dict]:
+    """Progress for SB3 / SingleTSCBaselines runs under artifacts/tscdl/*.log."""
+    if not TSCDL_LOGS.exists():
+        return []
+    entries = []
+    for log in sorted(TSCDL_LOGS.glob("*.log"),
+                      key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            age = time.time() - log.stat().st_mtime
+            text = ANSI_RE.sub("", log.read_text(encoding="utf-8",
+                                                 errors="replace"))
+        except OSError:
+            continue
+        totals = [int(x) for x in TSCDL_TOTAL_RE.findall(text)]
+        if not totals:
+            continue
+        done = max(totals)
+        total = _tscdl_total_from_name(log.stem)
+        if total and done > total:
+            total = done
+        rew_m = TSCDL_REW_RE.findall(text)
+        fps_m = TSCDL_FPS_RE.findall(text)
+        reward = float(rew_m[-1]) if rew_m else None
+        fps = float(fps_m[-1]) if fps_m else None
+        finished = bool(total) and done >= total
+        if age > stale_s and not finished:
+            continue
+        elapsed = (done / fps) if fps else 0.0
+        entries.append({
+            "name": log.stem,
+            "kind": "tscdl",
+            "done": done,
+            "total": total,
+            "unit": "step",
+            "status": "finished" if finished else "running",
+            "elapsed_s": elapsed,
+            "updated_ts": time.time() - age,
+            "metrics": {
+                "reward_mean": reward,
+                "fps": fps,
+            },
+            "_source": "tscdl.log",
+            "_age": age,
+        })
+    return entries
+
+
 def collect(stale_s: float) -> list[dict]:
     entries = _status_entries(stale_s)
     seen = {
@@ -177,6 +319,8 @@ def collect(stale_s: float) -> list[dict]:
     for e in _rl_fallback(stale_s):
         if ("rl", str(e.get("name"))) not in seen:
             entries.append(e)
+    entries.extend(_unicorn_entries(stale_s))
+    entries.extend(_tscdl_entries(stale_s))
     entries.sort(
         key=lambda e: (e.get("status") != "running",
                        -float(e.get("updated_ts") or 0))
@@ -193,6 +337,8 @@ def _metric_text(entry: dict) -> str:
         "cf": ("episode", "pairs"),
         "predict": ("val_mae", "epoch"),
         "eval": ("att", "completion"),
+        "unicorn": ("reward_mean", "run_time_s"),
+        "tscdl": ("reward_mean", "fps"),
     }.get(kind, ())
     parts = []
     for k in keys:

@@ -1,0 +1,302 @@
+"""TSC-DelayLight full baseline environment on tshub (choose-next-phase).
+
+The original TSC-DelayLight code depends on the retired ``aiolos`` simulator.
+This module re-implements the *original* observation/reward interface on top
+of tshub's ``TshubEnvironment`` with ``tls_action_type='choose_next_phase'``:
+
+    obs movement features = [flow, mean_occupancy, max_occupancy, is_s,
+                             num_lane, min_green, is_now_phase, is_next_phase]
+    reward                = 2 - mean(lane halting number)
+
+The observation layout follows ``TSC-DelayLight/env/obs_reward_wrapper.py``;
+values are reconstructed from tshub lane_state (vehicle_count / occupancy /
+halting_number) because aiolos is unavailable.  See docs/27 for the caveat.
+"""
+from __future__ import annotations
+
+from collections import deque
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+from tshub.tshub_env.tshub_env import TshubEnvironment
+
+ROOT = Path(__file__).resolve().parents[4]
+SUMO_NETS = ROOT / "external" / "q2_2026" / "TSC-DelayLight" / "SumoNets"
+
+SCENARIOS: Dict[str, dict] = {
+    "train_four_345": dict(
+        folder="train_four_345",
+        sumo_cfg="env/train_four_345.sumocfg",
+        nets=["4phases.net.xml", "4phases_s.net.xml", "6phases.net.xml"],
+        default_net="4phases.net.xml",
+        routes=["0.rou.xml", "1.rou.xml", "2.rou.xml", "3.rou.xml", "4.rou.xml"],
+        tls_id="J1",
+        num_phases=4,
+        num_seconds=3600,
+    ),
+    "train_three_3": dict(
+        folder="train_three_3",
+        sumo_cfg="env/train_three_3.sumocfg",
+        nets=["3phases.net.xml", "3phases_s.net.xml"],
+        default_net="3phases.net.xml",
+        routes=["0.rou.xml", "1.rou.xml", "2.rou.xml", "3.rou.xml", "4.rou.xml"],
+        tls_id="J1",
+        num_phases=3,
+        num_seconds=3600,
+    ),
+    "train_four_3": dict(
+        folder="train_four_3",
+        sumo_cfg="env/train_four_3.sumocfg",
+        nets=["2phases.net.xml", "4phases.net.xml", "4phases_s.net.xml"],
+        default_net="4phases.net.xml",
+        routes=["0.rou.xml", "1.rou.xml", "2.rou.xml", "3.rou.xml", "4.rou.xml"],
+        tls_id="J1",
+        num_phases=4,
+        num_seconds=3600,
+    ),
+}
+
+
+def _movement_list(tls: dict) -> List[str]:
+    """Original obs_reward_wrapper movement ordering: sorted, no r/None/turn."""
+    movements = set()
+    for phase_movements in tls["phase2movements"].values():
+        for movement in phase_movements:
+            direction = movement.split("--")[1] if "--" in movement else "None"
+            if direction not in ("None", "r", "t"):
+                movements.add(movement)
+    return sorted(movements)
+
+
+class TSCDelayLightEnv(gym.Env):
+    """Single-intersection TSC-DelayLight-style env on tshub."""
+
+    metadata = {"render_modes": []}
+
+    def __init__(
+        self,
+        scenario: str = "train_four_345",
+        net: Optional[str] = None,
+        route: Optional[str] = None,
+        num_seconds: Optional[int] = None,
+        delta_time: int = 5,
+        use_gui: bool = False,
+        seed: Optional[int] = None,
+        trip_info: Optional[str] = None,
+    ) -> None:
+        super().__init__()
+        if scenario not in SCENARIOS:
+            raise ValueError(f"unknown scenario {scenario!r}; choose from {sorted(SCENARIOS)}")
+        self.cfg = SCENARIOS[scenario]
+        self.scenario = scenario
+        self.folder = SUMO_NETS / self.cfg["folder"]
+        self.net_candidates = [self.folder / "env" / n for n in self.cfg["nets"]]
+        self.route_candidates = [self.folder / "routes" / r for r in self.cfg["routes"]]
+        self.net = None
+        self.route = None
+        if net:
+            p = Path(net)
+            self.net = p if p.is_absolute() else self.folder / "env" / p
+        if route:
+            p = Path(route)
+            self.route = p if p.is_absolute() else self.folder / "routes" / p
+        self.delta_time = int(delta_time)
+        self.num_seconds = int(num_seconds or self.cfg["num_seconds"])
+        self.use_gui = bool(use_gui)
+        self.seed = seed
+        self.trip_info = trip_info
+        self.tls_id = self.cfg["tls_id"]
+        self.num_phases = int(self.cfg["num_phases"])
+
+        self._base = None
+        self._movements: List[str] = []
+        self._movement_index: Dict[str, int] = {}
+        self._movement_lanes: Dict[str, List[str]] = {}
+        self._movement_lane_numbers: Dict[str, int] = {}
+        self._phase_masks: List[np.ndarray] = []
+
+        self.action_space = spaces.Discrete(self.num_phases)
+        self.observation_space = spaces.Box(
+            low=0.0, high=3.0, shape=(8, 8), dtype=np.float32
+        )
+
+    # ------------------------------------------------------------------
+    # tshub setup
+    # ------------------------------------------------------------------
+    def _make_base(self) -> TshubEnvironment:
+        net = self.net or self.net_candidates[0]
+        route = self.route or self.route_candidates[0]
+        return TshubEnvironment(
+            sumo_cfg=str(self.folder / self.cfg["sumo_cfg"]),
+            net_file=str(net),
+            route_file=str(route),
+            is_map_builder_initialized=True,
+            is_vehicle_builder_initialized=True,
+            is_aircraft_builder_initialized=False,
+            is_traffic_light_builder_initialized=True,
+            is_person_builder_initialized=False,
+            is_lane_builder_initialized=True,
+            is_edge_builder_initialized=False,
+            tls_ids=[self.tls_id],
+            tls_action_type="choose_next_phase",
+            delta_time=self.delta_time,
+            num_seconds=self.num_seconds,
+            use_gui=self.use_gui,
+            is_libsumo=False,  # libsumo conflicts with the system libffi
+            trip_info=self.trip_info,
+            sumo_seed=str(self.seed) if self.seed is not None else "random",
+        )
+
+    def _ensure_base(self) -> TshubEnvironment:
+        if self._base is None:
+            self._base = self._make_base()
+        return self._base
+
+    def _pick_episode_files(self, rng: np.random.Generator) -> Tuple[Path, Path]:
+        net = self.net or self.net_candidates[int(rng.integers(len(self.net_candidates)))]
+        route = self.route or self.route_candidates[int(rng.integers(len(self.route_candidates)))]
+        return net, route
+
+    # ------------------------------------------------------------------
+    # gym API
+    # ------------------------------------------------------------------
+    def reset(self, *, seed: Optional[int] = None, options: Optional[dict] = None):
+        super().reset(seed=seed)
+        rng = self.np_random if seed is None else np.random.default_rng(seed)
+        base = self._ensure_base()
+        net, route = self._pick_episode_files(rng)
+        base._sumo_cfg = str(self.folder / self.cfg["sumo_cfg"])
+        base._net = str(net)
+        base._route = str(route)
+        if seed is not None:
+            base.sumo_seed = str(seed)
+        state = base.reset()
+        self._init_metadata(state)
+        return self._obs(state), {}
+
+    def step(self, action):
+        base = self._ensure_base()
+        state, _reward, info, done = base.step(
+            {"tls": {self.tls_id: int(action)}}
+        )
+        obs = self._obs(state)
+        reward = self._reward(state)
+        terminated = bool(done)
+        truncated = False
+        return obs, float(reward), terminated, truncated, info
+
+    def close(self) -> None:
+        if self._base is not None:
+            self._base._close_simulation()
+            self._base = None
+
+    # ------------------------------------------------------------------
+    # observation / reward
+    # ------------------------------------------------------------------
+    def _init_metadata(self, state: dict) -> None:
+        tls = state["tls"][self.tls_id]
+        movements = _movement_list(tls)
+        if len(movements) < 8:
+            movements = movements + [""] * (8 - len(movements))
+        self._movements = movements[:8]
+        self._movement_index = {m: i for i, m in enumerate(self._movements) if m}
+        self._movement_lanes = {
+            m: list(tls["movement_lane_ids"].get(m, [])) for m in self._movements if m
+        }
+        self._movement_lane_numbers = {
+            m: int(tls["movement_lane_numbers"].get(m, 0)) for m in self._movements if m
+        }
+        # phase -> movement mask (8 dims), used only for diagnostics
+        self._phase_masks = []
+        movement_pos = {m: i for i, m in enumerate(self._movements) if m}
+        for phase in range(self.num_phases):
+            mask = np.zeros(8, dtype=np.float32)
+            for m in tls["phase2movements"].get(phase, []):
+                if m in movement_pos:
+                    mask[movement_pos[m]] = 1.0
+            self._phase_masks.append(mask)
+
+    def _obs(self, state: dict) -> np.ndarray:
+        tls = state["tls"][self.tls_id]
+        lane_state = state.get("lane_state", {})
+        movement_ids = tls["movement_ids"]
+        obs = np.zeros((8, 8), dtype=np.float32)
+        for row, movement in enumerate(self._movements):
+            if not movement:
+                continue
+            midx = movement_ids.index(movement)
+            lanes = self._movement_lanes.get(movement, [])
+            veh = [lane_state[l]["vehicle_count"] for l in lanes if l in lane_state]
+            occ = [lane_state[l]["occupancy"] for l in lanes if l in lane_state]
+            flow = float(np.mean(veh)) / self.delta_time if veh else 0.0
+            mean_occ = float(np.mean(occ)) if occ else 0.0
+            max_occ = float(np.max(occ)) if occ else 0.0
+            direction = movement.split("--")[1] if "--" in movement else "None"
+            is_s = 1.0 if direction == "s" else 0.0
+            num_lane = self._movement_lane_numbers.get(movement, 0) / 5.0
+            is_now = 1.0 if bool(tls["this_phase"][midx]) else 0.0
+            is_next = 1.0 if bool(tls["next_phase"][midx]) else 0.0
+            # aiolos exposes min_green as a per-step feature; tshub does not,
+            # so use a binary "current phase" proxy (documented deviation).
+            min_green = 1.0 if is_now else 0.0
+            obs[row] = [
+                np.clip(flow, 0.0, 3.0),
+                np.clip(mean_occ, 0.0, 3.0),
+                np.clip(max_occ, 0.0, 3.0),
+                is_s,
+                num_lane,
+                min_green,
+                is_now,
+                is_next,
+            ]
+        return obs
+
+    def _reward(self, state: dict) -> float:
+        tls = state["tls"][self.tls_id]
+        lane_state = state.get("lane_state", {})
+        jams: List[float] = []
+        for movement in self._movements:
+            if not movement:
+                continue
+            for lane in self._movement_lanes.get(movement, []):
+                if lane in lane_state:
+                    jams.append(float(lane_state[lane]["halting_number"]))
+        if not jams:
+            return 0.0
+        return 2.0 - float(np.mean(jams))
+
+
+class FrameStackDelay(gym.ObservationWrapper):
+    """Stack the last ``num_stack`` frames; ``num_delayed`` simulates delay."""
+
+    def __init__(self, env: gym.Env, num_stack: int = 6, num_delayed: int = 0):
+        super().__init__(env)
+        self.num_stack = int(num_stack)
+        self.num_delayed = int(num_delayed)
+        self.frames = deque(maxlen=self.num_stack + self.num_delayed)
+        base_shape = env.observation_space.shape
+        self.observation_space = spaces.Box(
+            low=0.0,
+            high=3.0,
+            shape=(self.num_stack, *base_shape),
+            dtype=np.float32,
+        )
+
+    def observation(self, observation):
+        return np.stack(list(self.frames)[: self.num_stack]).astype(np.float32)
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        self.frames.clear()
+        for _ in range(self.num_stack + self.num_delayed):
+            self.frames.append(obs)
+        return self.observation(obs), info
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        self.frames.append(obs)
+        return self.observation(obs), reward, terminated, truncated, info
