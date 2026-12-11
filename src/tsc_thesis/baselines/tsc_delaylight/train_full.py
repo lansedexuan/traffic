@@ -35,6 +35,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNorm
 
 from tsc_thesis.baselines.tsc_delaylight.full_env import FrameStackDelay, SCENARIOS, TSCDelayLightEnv
 from tsc_thesis.baselines.tsc_delaylight.full_models import EAttention, Inference_SCNN, SCNN
+from tsc_thesis.methods.prediction_augment import PredictionAugment
 
 
 def linear_schedule(initial_value: float):
@@ -79,6 +80,8 @@ def make_env(args, env_index: int, eval_mode: bool = False):
             seed=args.seed + env_index if not eval_mode else args.seed,
         )
         env = FrameStackDelay(env, num_stack=args.stack, num_delayed=args.delay)
+        if args.predictor:
+            env = PredictionAugment(env, ckpt=args.predictor)
         return Monitor(env)
 
     return _init
@@ -107,6 +110,8 @@ def main() -> int:
     parser.add_argument("--batch_size", type=int, default=256)
     parser.add_argument("--env_start_delay", type=float, default=1.0,
                         help="seconds to stagger each worker's SUMO startup")
+    parser.add_argument("--predictor", type=str, default=None,
+                        help="GA-ACP checkpoint; append its predicted next frame to obs")
     parser.add_argument("--vf_coef", type=float, default=1.0,
                         help="value loss coefficient c1 (paper: c1=1)")
     parser.add_argument("--tag", type=str, default=None)

@@ -29,6 +29,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
 from tsc_thesis.baselines.tsc_delaylight.full_env import FrameStackDelay, SCENARIOS, TSCDelayLightEnv
 from tsc_thesis.baselines.tsc_delaylight.full_models import phase_masks, safe_judge
+from tsc_thesis.methods.prediction_augment import PredictionAugment
 
 
 def parse_tripinfo(path: Path) -> dict:
@@ -54,6 +55,8 @@ def main() -> int:
     ap.add_argument("--scenario", default="train_four_345", choices=sorted(SCENARIOS))
     ap.add_argument("--model_name", default="etrans", choices=["scnn", "etrans"])
     ap.add_argument("--refine", type=int, default=1, help="apply Paper Algorithm 1 action refinement")
+    ap.add_argument("--predictor", type=str, default=None,
+                    help="GA-ACP checkpoint; must match the policy's augmented observation")
     ap.add_argument("--theta_t", type=float, default=115.0)
     ap.add_argument("--theta_o", type=float, default=0.1,
                     help="occupancy threshold; D=0 uses ~0.1 (paper Fig. 11(b): larger is worse at D=0)")
@@ -95,7 +98,10 @@ def main() -> int:
                 seed=seed,
                 trip_info=str(trip_path),
             )
-            return FrameStackDelay(env, num_stack=args.stack, num_delayed=args.delay)
+            env = FrameStackDelay(env, num_stack=args.stack, num_delayed=args.delay)
+            if args.predictor:
+                env = PredictionAugment(env, ckpt=args.predictor)
+            return env
 
         vec = DummyVecEnv([_make])
         vec = VecNormalize.load(args.vecnorm, vec)
@@ -110,9 +116,12 @@ def main() -> int:
         while not bool(done[0]):
             action, _ = model.predict(obs, deterministic=True)
             if args.refine:
+                # With prediction augmentation the appended last frame is the
+                # forecast; the refinement must use the actual last frame.
+                last_obs = obs[0, -2] if args.predictor else obs[0, -1]
                 refined, phase_time = safe_judge(
                     int(action[0]),
-                    np.asarray(obs[0, -1], dtype=np.float32),
+                    np.asarray(last_obs, dtype=np.float32),
                     phase_time,
                     masks,
                     theta_t=args.theta_t,
