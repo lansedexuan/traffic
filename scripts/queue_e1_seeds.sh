@@ -34,6 +34,9 @@ run_seed() {
     scripts/launch_tdl_full.sh train_four_345 etrans 1000000 3 "${seed}" "${tag}" 2048
   wait_pid "$(cat "artifacts/tscdl/${tag}.pid")"
   echo "[queue] finished seed ${seed} tag ${tag} $(date '+%F %T')"
+  # Build this seed's own action-conditioned predictor and evaluate delay-fill.
+  scripts/run_seed_fill_pipeline.sh "${seed}" "${tag}"
+  echo "[queue] pipeline finished seed ${seed} $(date '+%F %T')"
 }
 
 run_seed 2 tdl_e1_codehp_1m_s2
