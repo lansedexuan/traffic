@@ -26,6 +26,7 @@ NICE_LEVEL="${NICE_LEVEL:-10}"
 GUARD="${GUARD:-1}"
 CHECKPOINT_FREQ="${CHECKPOINT_FREQ:-10000}"
 ENV_START_DELAY="${ENV_START_DELAY:-1.0}"
+VF_COEF="${VF_COEF:-1.0}"
 PYTHON="/home/dk/anaconda3/envs/phase0_tscdl/bin/python"
 
 export SUMO_HOME="/usr/share/sumo"
@@ -73,6 +74,7 @@ nohup "${RUNNER[@]}" "${PYTHON}" src/tsc_thesis/baselines/tsc_delaylight/train_f
   --n_steps "${N_STEPS}" \
   --batch_size 256 \
   --env_start_delay "${ENV_START_DELAY}" \
+  --vf_coef "${VF_COEF}" \
   --eval_freq 0 \
   --checkpoint_freq "${CHECKPOINT_FREQ}" \
   --seed "${SEED}" \

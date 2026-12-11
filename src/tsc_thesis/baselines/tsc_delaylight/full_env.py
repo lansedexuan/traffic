@@ -166,7 +166,11 @@ class TSCDelayLightEnv(gym.Env):
         return self._base
 
     def _pick_episode_files(self, rng: np.random.Generator) -> Tuple[Path, Path]:
-        net = self.net or self.net_candidates[int(rng.integers(len(self.net_candidates)))]
+        # The authors' training fixes the junction net (ENV-2 = 4phases.net.xml)
+        # and augments only the route; the extra nets are for cross-net tests.
+        # Randomizing nets here broke the 4-phase action space (a 6-phase net
+        # was sampled with 4 actions), invalidating the 2026-12-11 100k pilot.
+        net = self.net or self.folder / "env" / self.cfg["default_net"]
         route = self.route or self.route_candidates[int(rng.integers(len(self.route_candidates)))]
         return net, route
 

@@ -107,6 +107,8 @@ def main() -> int:
     parser.add_argument("--batch_size", type=int, default=256)
     parser.add_argument("--env_start_delay", type=float, default=1.0,
                         help="seconds to stagger each worker's SUMO startup")
+    parser.add_argument("--vf_coef", type=float, default=1.0,
+                        help="value loss coefficient c1 (paper: c1=1)")
     parser.add_argument("--tag", type=str, default=None)
     args = parser.parse_args()
 
@@ -163,6 +165,7 @@ def main() -> int:
         seed=args.seed,
         n_steps=args.n_steps,
         batch_size=args.batch_size,
+        vf_coef=args.vf_coef,
     )
 
     save_vecnorm = SaveVecNormalizeCallback(model_dir, save_freq=args.checkpoint_freq)

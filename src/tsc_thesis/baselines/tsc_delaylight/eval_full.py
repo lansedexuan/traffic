@@ -104,7 +104,7 @@ def main() -> int:
         vec.seed(seed)
         obs = vec.reset()
         masks = phase_masks(SCENARIOS[args.scenario]["num_phases"])
-        phase_time = np.zeros(len(masks), dtype=np.float32)
+        phase_time = np.ones(len(masks), dtype=np.float32)
         done = np.array([False])
         while not bool(done[0]):
             action, _ = model.predict(obs, deterministic=True)
