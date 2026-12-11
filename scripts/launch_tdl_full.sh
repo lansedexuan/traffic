@@ -30,6 +30,7 @@ VF_COEF="${VF_COEF:-1.0}"
 BATCH_SIZE="${BATCH_SIZE:-256}"
 DELAY="${DELAY:-0}"
 PREDICTOR="${PREDICTOR:-}"
+DELAY_FILL_PREDICTOR="${DELAY_FILL_PREDICTOR:-}"
 PYTHON="/home/dk/anaconda3/envs/phase0_tscdl/bin/python"
 
 export SUMO_HOME="/usr/share/sumo"
@@ -79,6 +80,7 @@ nohup "${RUNNER[@]}" "${PYTHON}" src/tsc_thesis/baselines/tsc_delaylight/train_f
   --env_start_delay "${ENV_START_DELAY}" \
   --delay "${DELAY}" \
   --predictor "${PREDICTOR}" \
+  --delay_fill_predictor "${DELAY_FILL_PREDICTOR}" \
   --vf_coef "${VF_COEF}" \
   --eval_freq 0 \
   --checkpoint_freq "${CHECKPOINT_FREQ}" \

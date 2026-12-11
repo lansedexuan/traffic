@@ -35,6 +35,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNorm
 
 from tsc_thesis.baselines.tsc_delaylight.full_env import FrameStackDelay, SCENARIOS, TSCDelayLightEnv
 from tsc_thesis.baselines.tsc_delaylight.full_models import EAttention, Inference_SCNN, SCNN
+from tsc_thesis.methods.delay_fill import DelayFill
 from tsc_thesis.methods.prediction_augment import PredictionAugment
 
 
@@ -82,6 +83,8 @@ def make_env(args, env_index: int, eval_mode: bool = False):
         env = FrameStackDelay(env, num_stack=args.stack, num_delayed=args.delay)
         if args.predictor:
             env = PredictionAugment(env, ckpt=args.predictor)
+        if args.delay_fill_predictor:
+            env = DelayFill(env, ckpt=args.delay_fill_predictor, delay=args.delay)
         return Monitor(env)
 
     return _init
@@ -112,6 +115,8 @@ def main() -> int:
                         help="seconds to stagger each worker's SUMO startup")
     parser.add_argument("--predictor", type=str, default=None,
                         help="GA-ACP checkpoint; append its predicted next frame to obs")
+    parser.add_argument("--delay_fill_predictor", type=str, default=None,
+                        help="action-conditioned GA-ACP; fill the D delayed frames")
     parser.add_argument("--vf_coef", type=float, default=1.0,
                         help="value loss coefficient c1 (paper: c1=1)")
     parser.add_argument("--tag", type=str, default=None)

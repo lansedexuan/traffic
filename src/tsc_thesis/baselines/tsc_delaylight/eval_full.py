@@ -29,6 +29,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
 from tsc_thesis.baselines.tsc_delaylight.full_env import FrameStackDelay, SCENARIOS, TSCDelayLightEnv
 from tsc_thesis.baselines.tsc_delaylight.full_models import phase_masks, safe_judge
+from tsc_thesis.methods.delay_fill import DelayFill
 from tsc_thesis.methods.prediction_augment import PredictionAugment
 
 
@@ -69,6 +70,8 @@ def main() -> int:
     ap.add_argument("--refine", type=int, default=1, help="apply Paper Algorithm 1 action refinement")
     ap.add_argument("--predictor", type=str, default=None,
                     help="GA-ACP checkpoint; must match the policy's augmented observation")
+    ap.add_argument("--delay_fill_predictor", type=str, default=None,
+                    help="action-conditioned GA-ACP; fill the D delayed frames")
     ap.add_argument("--statistic", type=int, default=0,
                     help="also write SUMO statistic-output (paper metric) and print it")
     ap.add_argument("--theta_t", type=float, default=115.0)
@@ -118,6 +121,8 @@ def main() -> int:
             env = FrameStackDelay(env, num_stack=args.stack, num_delayed=args.delay)
             if args.predictor:
                 env = PredictionAugment(env, ckpt=args.predictor)
+            if args.delay_fill_predictor:
+                env = DelayFill(env, ckpt=args.delay_fill_predictor, delay=args.delay)
             return env
 
         vec = DummyVecEnv([_make])
@@ -133,9 +138,14 @@ def main() -> int:
         while not bool(done[0]):
             action, _ = model.predict(obs, deterministic=True)
             if args.refine:
-                # With prediction augmentation the appended last frame is the
-                # forecast; the refinement must use the actual last frame.
-                last_obs = obs[0, -2] if args.predictor else obs[0, -1]
+                # Prediction-augmented/filled observations end with forecast
+                # frames; the refinement must use the actual last observed frame.
+                if args.delay_fill_predictor:
+                    last_obs = obs[0, -(args.delay + 1)]
+                elif args.predictor:
+                    last_obs = obs[0, -2]
+                else:
+                    last_obs = obs[0, -1]
                 refined, phase_time = safe_judge(
                     int(action[0]),
                     np.asarray(last_obs, dtype=np.float32),
