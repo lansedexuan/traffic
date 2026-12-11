@@ -1,0 +1,31 @@
+Fix TransSimHub silently ignoring --seed when tripinfo_output_unfinished=True.
+
+File: external/q2_2026/TransSimHub/tshub/tshub_env/base_sumo_env.py
+Context: around the sumo_cmd construction (sumo_seed / tripinfo flags).
+
+Without this patch, all "seed 1001-1003" evaluations were identical and used
+SUMO's default seed, because --seed was only emitted in the tripinfo-unfinished
+= False branch. Applied locally 2026-12-12; external/ is gitignored, so keep
+this patch and re-apply it after restoring external/.
+
+--- a/external/q2_2026/TransSimHub/tshub/tshub_env/base_sumo_env.py
++++ b/external/q2_2026/TransSimHub/tshub/tshub_env/base_sumo_env.py
+@@ -196,10 +196,14 @@
+         if self.begin_time > 0: # 设置开始时间
+             sumo_cmd.append('-b {}'.format(self.begin_time))
+         if self.sumo_seed == 'random': # 随机数种子
+             sumo_cmd.append('--random')
+-        if self.tripinfo_output_unfinished:
+-            sumo_cmd.append('--tripinfo-output.write-unfinished')
+-        else:
++        else:
++            # NOTE: the original code only passed --seed when
++            # tripinfo_output_unfinished was False, so fixed eval/training
++            # seeds were silently ignored. Seed and write-unfinished are
++            # independent options.
+             sumo_cmd.extend(['--seed', str(self.sumo_seed)])
++        if self.tripinfo_output_unfinished:
++            sumo_cmd.append('--tripinfo-output.write-unfinished')
+
+         if self.num_clients > 1: # 设置 num clients
+             logger.debug('SIM: Set Num Clients: {}'.format(self.num_clients))
