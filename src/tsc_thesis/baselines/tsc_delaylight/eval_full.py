@@ -48,6 +48,18 @@ def parse_tripinfo(path: Path) -> dict:
     }
 
 
+def parse_statistic(path: Path) -> dict:
+    """Read SUMO statistic-output vehicleTripStatistics (paper's metric)."""
+    root = ET.parse(path).getroot()
+    for vts in root.iter("vehicleTripStatistics"):
+        return {
+            "stat_waiting_time": float(vts.get("waitingTime", "nan")),
+            "stat_time_loss": float(vts.get("timeLoss", "nan")),
+            "stat_duration": float(vts.get("duration", "nan")),
+        }
+    return {}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
@@ -57,6 +69,8 @@ def main() -> int:
     ap.add_argument("--refine", type=int, default=1, help="apply Paper Algorithm 1 action refinement")
     ap.add_argument("--predictor", type=str, default=None,
                     help="GA-ACP checkpoint; must match the policy's augmented observation")
+    ap.add_argument("--statistic", type=int, default=0,
+                    help="also write SUMO statistic-output (paper metric) and print it")
     ap.add_argument("--theta_t", type=float, default=115.0)
     ap.add_argument("--theta_o", type=float, default=0.1,
                     help="occupancy threshold; D=0 uses ~0.1 (paper Fig. 11(b): larger is worse at D=0)")
@@ -85,8 +99,10 @@ def main() -> int:
     for i in range(args.episodes):
         seed = args.seed_start + i
         trip_path = out_dir / f"seed_{seed}.xml"
-        if trip_path.exists():
-            trip_path.unlink()
+        stat_path = out_dir / f"seed_{seed}.stat.xml"
+        for p in (trip_path, stat_path):
+            if p.exists():
+                p.unlink()
 
         def _make():
             env = TSCDelayLightEnv(
@@ -97,6 +113,7 @@ def main() -> int:
                 delta_time=args.delta_time,
                 seed=seed,
                 trip_info=str(trip_path),
+                statistic_output=str(stat_path) if args.statistic else None,
             )
             env = FrameStackDelay(env, num_stack=args.stack, num_delayed=args.delay)
             if args.predictor:
@@ -143,6 +160,14 @@ def main() -> int:
             continue
         metrics = parse_tripinfo(actual)
         metrics["seed"] = seed
+        if args.statistic:
+            stat_candidates = sorted(
+                out_dir.glob(f"seed_{seed}*.stat*.xml"),
+                key=lambda p: p.stat().st_size,
+                reverse=True,
+            )
+            stat_file = stat_candidates[0] if stat_candidates else stat_path
+            metrics.update(parse_statistic(stat_file))
         results.append(metrics)
         print(f"seed {seed}: {metrics}")
 

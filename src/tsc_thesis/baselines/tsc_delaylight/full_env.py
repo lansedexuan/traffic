@@ -87,6 +87,7 @@ class TSCDelayLightEnv(gym.Env):
         use_gui: bool = False,
         seed: Optional[int] = None,
         trip_info: Optional[str] = None,
+        statistic_output: Optional[str] = None,
         fast_substep: bool = True,
     ) -> None:
         super().__init__()
@@ -110,6 +111,7 @@ class TSCDelayLightEnv(gym.Env):
         self.use_gui = bool(use_gui)
         self.seed = seed
         self.trip_info = trip_info
+        self.statistic_output = statistic_output
         self.fast_substep = bool(fast_substep)
         self.tls_id = self.cfg["tls_id"]
         self.num_phases = int(self.cfg["num_phases"])
@@ -157,6 +159,7 @@ class TSCDelayLightEnv(gym.Env):
             use_gui=self.use_gui,
             is_libsumo=False,  # libsumo conflicts with the system libffi
             trip_info=self.trip_info,
+            statistic_output=self.statistic_output,
             sumo_seed=str(self.seed) if self.seed is not None else "random",
         )
 

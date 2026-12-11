@@ -27,6 +27,7 @@ GUARD="${GUARD:-1}"
 CHECKPOINT_FREQ="${CHECKPOINT_FREQ:-10000}"
 ENV_START_DELAY="${ENV_START_DELAY:-1.0}"
 VF_COEF="${VF_COEF:-1.0}"
+BATCH_SIZE="${BATCH_SIZE:-256}"
 PREDICTOR="${PREDICTOR:-}"
 PYTHON="/home/dk/anaconda3/envs/phase0_tscdl/bin/python"
 
@@ -73,7 +74,7 @@ nohup "${RUNNER[@]}" "${PYTHON}" src/tsc_thesis/baselines/tsc_delaylight/train_f
   --num_envs "${ENVS}" \
   --vec_env subproc \
   --n_steps "${N_STEPS}" \
-  --batch_size 256 \
+  --batch_size "${BATCH_SIZE}" \
   --env_start_delay "${ENV_START_DELAY}" \
   --predictor "${PREDICTOR}" \
   --vf_coef "${VF_COEF}" \
