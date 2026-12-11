@@ -87,6 +87,7 @@ class TSCDelayLightEnv(gym.Env):
         use_gui: bool = False,
         seed: Optional[int] = None,
         trip_info: Optional[str] = None,
+        fast_substep: bool = True,
     ) -> None:
         super().__init__()
         if scenario not in SCENARIOS:
@@ -109,6 +110,7 @@ class TSCDelayLightEnv(gym.Env):
         self.use_gui = bool(use_gui)
         self.seed = seed
         self.trip_info = trip_info
+        self.fast_substep = bool(fast_substep)
         self.tls_id = self.cfg["tls_id"]
         self.num_phases = int(self.cfg["num_phases"])
 
@@ -140,7 +142,9 @@ class TSCDelayLightEnv(gym.Env):
             net_file=str(net),
             route_file=str(route),
             is_map_builder_initialized=True,
-            is_vehicle_builder_initialized=True,
+            # The TSC-DelayLight observation/reward only use tls + lane_state;
+            # the vehicle builder would enumerate every vehicle every step.
+            is_vehicle_builder_initialized=False,
             is_aircraft_builder_initialized=False,
             is_traffic_light_builder_initialized=True,
             is_person_builder_initialized=False,
@@ -189,15 +193,22 @@ class TSCDelayLightEnv(gym.Env):
 
     def step(self, action):
         base = self._ensure_base()
-        # Paper control interval is 5 s: apply the action once, then advance
-        # the remaining delta_time simulation seconds without re-applying it.
-        state, _reward, info, done = base.step(
-            {"tls": {self.tls_id: int(action)}}
-        )
-        for _ in range(max(self.delta_time - 1, 0)):
-            if done:
-                break
-            state, _reward, info, done = base.step({})
+        # Paper control interval is 5 s, but tshub's choose_next_phase needs
+        # control_objects() on every simulated second: can_perform_action
+        # gates the action at the 5 s boundary and update() advances the 3 s
+        # yellow. Passing an empty dict for the intermediate seconds skips
+        # control_objects entirely and breaks phase switching (alignment check
+        # 2026-12-11: after the first switch all later actions were ignored).
+        # Hold the chosen action across the whole control interval.
+        tls_action = {"tls": {self.tls_id: int(action)}}
+        if self.fast_substep:
+            state, info, done = self._fast_advance(base, tls_action)
+        else:
+            state, _reward, info, done = base.step(tls_action)
+            for _ in range(max(self.delta_time - 1, 0)):
+                if done:
+                    break
+                state, _reward, info, done = base.step(tls_action)
         self._sim_time = float(info.get("step_time", self._sim_time + self.delta_time))
         tls = state["tls"][self.tls_id]
         phase = int(tls["this_phase_index"])
@@ -209,6 +220,35 @@ class TSCDelayLightEnv(gym.Env):
         terminated = bool(done)
         truncated = False
         return obs, float(reward), terminated, truncated, info
+
+    def _fast_advance(self, base, tls_action):
+        """Advance delta_time seconds with one full observation.
+
+        tshub requires control_objects() + simulationStep() every second (the
+        choose_next_phase yellow timer), but the lane/vehicle observations are
+        only consumed at the 5 s control boundary.  Intermediate seconds only
+        refresh the controlled TLS phase/can_perform_action flags.  The final
+        ``base.step`` still produces the full observation used for obs/reward,
+        so control-boundary states match the slow path (verified 2026-12-11).
+        """
+        tls_builder = base.scene_objects["tls"]
+        tls_info = tls_builder.traffic_lights[self.tls_id]
+        for _ in range(max(self.delta_time - 1, 0)):
+            tls_builder.control_objects(tls_action["tls"])
+            base.sumo.simulationStep()
+            tls_info.update_features({})
+            if base.sim_step > base.sim_max_time:
+                # Terminal step: build the observation once, no extra step.
+                state = {
+                    key: builder.get_objects_infos()
+                    for key, builder in base.scene_objects.items()
+                    if builder is not None
+                }
+                if getattr(base, "is_map_builder_initialized", False):
+                    state.update(base.map_infos)
+                return state, {"step_time": base.sim_step}, True
+        state, _reward, info, done = base.step(tls_action)
+        return state, info, done
 
     def close(self) -> None:
         if self._base is not None:

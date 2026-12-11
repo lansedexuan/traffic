@@ -16,9 +16,11 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
+import torch
 
 ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / "src"
@@ -58,6 +60,10 @@ class SaveVecNormalizeCallback(BaseCallback):
 
 def make_env(args, env_index: int, eval_mode: bool = False):
     def _init():
+        # Stagger worker startup so N SUMO processes are not forked at once
+        # (hard-freeze mitigation, 2026-12-11).
+        if args.env_start_delay > 0 and env_index > 0 and not eval_mode:
+            time.sleep(env_index * args.env_start_delay)
         # SubprocVecEnv workers have their own loguru config; silence tshub's
         # per-simulation-step INFO logs there as well.
         from loguru import logger
@@ -99,8 +105,14 @@ def main() -> int:
     parser.add_argument("--learning_rate", type=float, default=3e-4)
     parser.add_argument("--n_steps", type=int, default=2048)
     parser.add_argument("--batch_size", type=int, default=256)
+    parser.add_argument("--env_start_delay", type=float, default=1.0,
+                        help="seconds to stagger each worker's SUMO startup")
     parser.add_argument("--tag", type=str, default=None)
     args = parser.parse_args()
+
+    # Keep BLAS/torch single-threaded: tiny transformer ops on 16 threads
+    # oversubscribe the CPU and starve SUMO (hard-freeze mitigation).
+    torch.set_num_threads(1)
 
     if not os.environ.get("SUMO_HOME"):
         raise SystemExit("SUMO_HOME is not set; use SUMO 1.24 tools (not eclipse-sumo 1.16).")
