@@ -7,7 +7,7 @@ are known, so the predictor can forecast the D missing frames:
     X = delayed stack (K frames ending at t-D)
     A = one-hot of the last D actions
     -> predicted frames t-D+1 .. t (first D horizons)
-    -> observation = [delayed K frames, predicted D frames]  (K+D, 8, 7)
+    -> observation = [newest K-D actual frames, predicted D frames]  (K, 8, 7)
 
 This is the D>0 use case where prediction is necessary, unlike the D=0
 auxiliary-frame experiments (T12/T13), which were negative.
@@ -48,15 +48,9 @@ class DelayFill(gym.ObservationWrapper):
         self.a_mean = torch.as_tensor(an["mean"], dtype=torch.float32, device=device)
         self.a_std = torch.as_tensor(an["std"], dtype=torch.float32, device=device)
 
-        base = env.observation_space
-        k, n_mov, n_feat = base.shape
-        pad_low = np.repeat(base.low[-1:], self.delay, axis=0)
-        pad_high = np.repeat(base.high[-1:], self.delay, axis=0)
-        self.observation_space = gym.spaces.Box(
-            low=np.concatenate([base.low, pad_low], axis=0),
-            high=np.concatenate([base.high, pad_high], axis=0),
-            dtype=np.float32,
-        )
+        # Output stays K frames (same as the D0-trained policy): the latest
+        # K-D actual delayed frames + D predicted frames ending at t.
+        self.observation_space = env.observation_space
         self.actions = deque(maxlen=self.delay)
 
     def reset(self, **kwargs):
@@ -90,4 +84,6 @@ class DelayFill(gym.ObservationWrapper):
             out = self.model(xn, a_seq)
             pred = out.mean[0, : self.delay] * self.x_std + self.x_mean  # [D,56]
         pred = pred.reshape(self.delay, *obs.shape[1:]).cpu().numpy()
-        return np.concatenate([obs, pred], axis=0)
+        # Keep the newest K-D actual frames (indices D..K-1) and append the
+        # D predicted frames, so the policy still sees K frames ending at t.
+        return np.concatenate([obs[self.delay:], pred], axis=0)
