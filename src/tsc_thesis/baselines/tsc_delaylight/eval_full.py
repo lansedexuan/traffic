@@ -54,8 +54,9 @@ def main() -> int:
     ap.add_argument("--scenario", default="train_four_345", choices=sorted(SCENARIOS))
     ap.add_argument("--model_name", default="etrans", choices=["scnn", "etrans"])
     ap.add_argument("--refine", type=int, default=1, help="apply Paper Algorithm 1 action refinement")
-    ap.add_argument("--theta_t", type=float, default=23.0)
-    ap.add_argument("--theta_o", type=float, default=0.3)
+    ap.add_argument("--theta_t", type=float, default=115.0)
+    ap.add_argument("--theta_o", type=float, default=0.1,
+                    help="occupancy threshold; D=0 uses ~0.1 (paper Fig. 11(b): larger is worse at D=0)")
     ap.add_argument("--net", default=None)
     ap.add_argument("--route", default=None)
     ap.add_argument("--num_seconds", type=int, default=3600)
@@ -104,7 +105,7 @@ def main() -> int:
         vec.seed(seed)
         obs = vec.reset()
         masks = phase_masks(SCENARIOS[args.scenario]["num_phases"])
-        phase_time = np.ones(len(masks), dtype=np.float32)
+        phase_time = np.zeros(len(masks), dtype=np.float32)
         done = np.array([False])
         while not bool(done[0]):
             action, _ = model.predict(obs, deterministic=True)
@@ -116,6 +117,7 @@ def main() -> int:
                     masks,
                     theta_t=args.theta_t,
                     theta_o=args.theta_o,
+                    delta_t=args.delta_time,
                 )
                 action = np.array([refined], dtype=action.dtype)
             obs, _reward, done, _info = vec.step(action)

@@ -226,42 +226,36 @@ def safe_judge(
     obs_last: np.ndarray,
     phase_time: np.ndarray,
     masks: np.ndarray,
-    theta_t: float = 23.0,
+    theta_t: float = 115.0,
     theta_o: float = 0.3,
+    delta_t: float = 5.0,
 ) -> tuple[int, np.ndarray]:
-    """Paper Algorithm 1 action refinement, ported from the authors' code.
+    """Paper Algorithm 1 action refinement (paper text, not the test script).
 
-    Reference: ``external/q2_2026/TSC-DelayLight/test_safe_block.py``
-    (``safe_judge``).  ``phase_time`` counts **control steps** (the authors
-    increment by 1 per step), so theta_t=23 means 23 decisions (~115 s at a
-    5 s control interval), not 23 seconds.  ``obs_last`` is the last (8, 7)
-    frame; occupancy is feature 1.
+    Algorithm 1 (p.337):
+    1. if any phase has Tp[i] >= theta_t, force the last such phase;
+    2. else keep the policy action when its occupancy O[a_t] >= theta_o,
+       otherwise take the max-occupancy phase;
+    3. update Tp: selected phase -> 0, every other phase += delta_t.
 
-    Rules (authors' order):
-    1. if any phase has waited >= theta_t steps, force the last such phase;
-    2. else keep the policy action if its summed occupancy > theta_o, otherwise
-       take the max-occupancy phase;
-    3. if the chosen phase was already used >= 8 consecutive steps, take the
-       second-best occupancy phase;
-    4. reset the chosen phase's counter and increment every counter by 1.
+    ``phase_time`` is in **seconds** (delta_t=5 per control step); theta_t=115
+    corresponds to the authors' test-script 23 steps x 5 s.  Unlike the test
+    script, Algorithm 1 has no additional ``phase_time >= 8`` max-green rule;
+    that script rule made the refinement override a good policy at D=0.
     """
     action = int(action)
     occupancy = np.asarray(obs_last[:, 1], dtype=np.float32)
     phase_occ = masks @ occupancy  # (P,)
     overdue = np.where(phase_time >= theta_t)[0]
     if len(overdue) > 0:
-        # The authors' loop without break leaves the last overdue phase.
+        # Algorithm 1's loop without break leaves the last overdue phase.
         refined = int(overdue[-1])
     else:
-        if phase_occ[action] > theta_o:
+        if phase_occ[action] >= theta_o:
             refined = action
         else:
             refined = int(np.argmax(phase_occ))
-        if phase_time[refined] >= 8:
-            phase_occ = phase_occ.copy()
-            phase_occ[refined] = 0.0
-            refined = int(np.argmax(phase_occ))
     phase_time = np.asarray(phase_time, dtype=np.float32).copy()
+    phase_time = phase_time + delta_t
     phase_time[refined] = 0.0
-    phase_time = phase_time + 1.0
     return refined, phase_time
