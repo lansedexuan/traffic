@@ -58,8 +58,7 @@ class DelayFill(gym.ObservationWrapper):
                 raise ValueError("DelayFill(gaacp) requires a checkpoint")
             payload = torch.load(Path(ckpt), map_location=device, weights_only=False)
             cfg = config_from_payload(payload)
-            if not cfg.use_action:
-                raise ValueError("DelayFill requires an action-conditioned GA-ACP checkpoint")
+            self.use_action = bool(cfg.use_action)
             self.model = GAACP(cfg).to(device)
             self.model.load_state_dict(payload["state_dict"], strict=True)
             self.model.eval()
