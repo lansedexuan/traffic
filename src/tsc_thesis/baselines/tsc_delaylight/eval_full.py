@@ -72,6 +72,9 @@ def main() -> int:
                     help="GA-ACP checkpoint; must match the policy's augmented observation")
     ap.add_argument("--delay_fill_predictor", type=str, default=None,
                     help="action-conditioned GA-ACP; fill the D delayed frames")
+    ap.add_argument("--delay_fill_mode", default="gaacp", choices=["gaacp", "repeat"],
+                    help="gaacp: predict the D missing frames; repeat: hold the last "
+                         "actual delayed frame (naive ablation; no predictor needed)")
     ap.add_argument("--statistic", type=int, default=0,
                     help="also write SUMO statistic-output (paper metric) and print it")
     ap.add_argument("--theta_t", type=float, default=115.0)
@@ -121,8 +124,9 @@ def main() -> int:
             env = FrameStackDelay(env, num_stack=args.stack, num_delayed=args.delay)
             if args.predictor:
                 env = PredictionAugment(env, ckpt=args.predictor)
-            if args.delay_fill_predictor:
-                env = DelayFill(env, ckpt=args.delay_fill_predictor, delay=args.delay)
+            if args.delay_fill_predictor or args.delay_fill_mode == "repeat":
+                env = DelayFill(env, ckpt=args.delay_fill_predictor, delay=args.delay,
+                                mode=args.delay_fill_mode)
             return env
 
         vec = DummyVecEnv([_make])
@@ -140,8 +144,11 @@ def main() -> int:
             if args.refine:
                 # Prediction-augmented/filled observations end with forecast
                 # frames; the refinement must use the actual last observed frame.
-                if args.delay_fill_predictor:
-                    last_obs = obs[0, -(args.delay + 1)]
+                if args.delay_fill_predictor or args.delay_fill_mode == "repeat":
+                    # Use the last actual delayed frame when it is still inside
+                    # the K-frame window; for delay > K every frame is filled.
+                    idx = args.delay + 1 if args.delay + 1 <= obs.shape[1] else 1
+                    last_obs = obs[0, -idx]
                 elif args.predictor:
                     last_obs = obs[0, -2]
                 else:

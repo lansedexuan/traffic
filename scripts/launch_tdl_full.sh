@@ -31,6 +31,7 @@ BATCH_SIZE="${BATCH_SIZE:-256}"
 DELAY="${DELAY:-0}"
 PREDICTOR="${PREDICTOR:-}"
 DELAY_FILL_PREDICTOR="${DELAY_FILL_PREDICTOR:-}"
+DELAY_FILL_MODE="${DELAY_FILL_MODE:-gaacp}"
 PYTHON="/home/dk/anaconda3/envs/phase0_tscdl/bin/python"
 
 export SUMO_HOME="/usr/share/sumo"
@@ -81,6 +82,7 @@ nohup "${RUNNER[@]}" "${PYTHON}" src/tsc_thesis/baselines/tsc_delaylight/train_f
   --delay "${DELAY}" \
   --predictor "${PREDICTOR}" \
   --delay_fill_predictor "${DELAY_FILL_PREDICTOR}" \
+  --delay_fill_mode "${DELAY_FILL_MODE}" \
   --vf_coef "${VF_COEF}" \
   --eval_freq 0 \
   --checkpoint_freq "${CHECKPOINT_FREQ}" \
