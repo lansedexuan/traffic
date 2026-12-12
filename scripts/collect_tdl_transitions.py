@@ -30,7 +30,7 @@ def main() -> int:
     ap.add_argument("--seed_start", type=int, default=2001)
     ap.add_argument("--stack", type=int, default=8)
     ap.add_argument("--delta_time", type=int, default=5)
-    ap.add_argument("--num_seconds", type=int, default=3600)
+    ap.add_argument("--num_seconds", type=int, default=None, help="default: scenario config (real scenarios use absolute SUMO end)")
     ap.add_argument("--horizon", type=int, default=5)
     ap.add_argument("--model", default=None, help="optional PPO .zip; default random policy")
     ap.add_argument("--epsilon", type=float, default=1.0, help="random action probability")

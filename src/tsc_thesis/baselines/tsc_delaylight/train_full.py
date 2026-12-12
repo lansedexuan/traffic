@@ -97,7 +97,7 @@ def main() -> int:
     parser.add_argument("--model", type=str, default="etrans", choices=["scnn", "etrans"])
     parser.add_argument("--net", type=str, default=None)
     parser.add_argument("--route", type=str, default=None)
-    parser.add_argument("--num_seconds", type=int, default=3600)
+    parser.add_argument("--num_seconds", type=int, default=None, help="default: scenario config (real scenarios use absolute SUMO end)")
     parser.add_argument("--delta_time", type=int, default=5)
     parser.add_argument("--stack", type=int, default=8)
     parser.add_argument("--delay", type=int, default=0)

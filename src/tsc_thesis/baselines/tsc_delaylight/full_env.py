@@ -71,6 +71,31 @@ SCENARIOS: Dict[str, dict] = {
         num_phases=6,
         num_seconds=3600,
     ),
+    # Real single-intersection scenarios shipped with TSC-DelayLight.
+    # cologne1: 4 green phases (+4 yellow); ingolstadt1: 3 green (+3 yellow).
+    # The env pads the movement list to its fixed 8x7 observation layout.
+    "cologne1": dict(
+        folder="cologne1",
+        sumo_cfg="env/cologne1.sumocfg",
+        nets=["cologne1.net.xml"],
+        default_net="cologne1.net.xml",
+        routes=["cologne1.rou.xml"],
+        tls_id="cluster_357187_359543",
+        num_phases=4,
+        # sumocfg window is 25200-28800; tshub's sim_max_time is absolute.
+        num_seconds=28800,
+    ),
+    "ingolstadt1": dict(
+        folder="ingolstadt1",
+        sumo_cfg="env/ingolstadt1.sumocfg",
+        nets=["ingolstadt1.net.xml"],
+        default_net="ingolstadt1.net.xml",
+        routes=["ingolstadt1.rou.xml"],
+        tls_id="cluster_274083968_cluster_1200364014_1200364088",
+        num_phases=3,
+        # sumocfg window is 57600-61200; tshub's sim_max_time is absolute.
+        num_seconds=61200,
+    ),
 }
 
 
@@ -206,9 +231,13 @@ class TSCDelayLightEnv(gym.Env):
         state = base.reset()
         self._init_metadata(state)
         tls = state["tls"][self.tls_id]
-        self._sim_time = 0.0
+        # Real nets (cologne1/ingolstadt1) start at an absolute SUMO time
+        # (25200/57600) from their sumocfg.  Anchoring the clock to the actual
+        # sim step keeps is_min_green / phase timing correct there; synthetic
+        # nets start at 0, so this is a no-op for them.
+        self._sim_time = float(getattr(base, "sim_step", 0.0))
         self._last_phase = int(tls["this_phase_index"])
-        self._phase_start_time = 0.0
+        self._phase_start_time = self._sim_time
         return self._obs(state), {}
 
     def step(self, action):

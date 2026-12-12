@@ -90,7 +90,7 @@ def count_route_vehicles(path: Path) -> int | None:
         root = ET.parse(path).getroot()
     except Exception:
         return None
-    n = len(root.findall("vehicle"))
+    n = len(root.findall("vehicle")) + len(root.findall("trip"))
     for flow in root.findall("flow"):
         num = flow.get("number")
         if num is not None:
@@ -139,7 +139,7 @@ def main() -> int:
                     help="occupancy threshold; D=0 uses ~0.1 (paper Fig. 11(b): larger is worse at D=0)")
     ap.add_argument("--net", default=None)
     ap.add_argument("--route", default=None)
-    ap.add_argument("--num_seconds", type=int, default=3600)
+    ap.add_argument("--num_seconds", type=int, default=None, help="default: scenario config (real scenarios use absolute SUMO end)")
     ap.add_argument("--delta_time", type=int, default=5)
     ap.add_argument("--stack", type=int, default=8)
     ap.add_argument("--delay", type=int, default=0)
