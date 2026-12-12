@@ -110,7 +110,8 @@ for pre in s1 s1001 s1002 s1003; do
     tdl_env3_six_1m_s2_d100_fill_r \
     tdl_env3_six_1m_s3_d0_r tdl_env3_six_1m_s3_d20_nofill_r \
     tdl_env3_six_1m_s3_d20_fill_r tdl_env3_six_1m_s3_d100_nofill_r \
-    tdl_env3_six_1m_s3_d100_fill_r; do
+    tdl_env3_six_1m_s3_d100_fill_r \
+    tdl_env1_three_d20_1m_d20_r tdl_env3_six_d20_1m_d20_r; do
     add_eval "${ROOT}"/artifacts/tscdl/eval_full/${pre}_${suf}*
   done
 done
@@ -120,7 +121,8 @@ for tag in \
   tdl_e1_codehp_1m_v1 tdl_e1_d20_1m_v1 tdl_e2_d20fill_1m_v1 \
   tdl_e1_codehp_1m_s2 tdl_e1_codehp_1m_s3 \
   tdl_env1_three_1m tdl_env1_three_1m_s2 tdl_env1_three_1m_s3 \
-  tdl_env3_six_1m tdl_env3_six_1m_s2 tdl_env3_six_1m_s3; do
+  tdl_env3_six_1m tdl_env3_six_1m_s2 tdl_env3_six_1m_s3 \
+  tdl_env1_three_d20_1m tdl_env3_six_d20_1m; do
   add_train \
     "${ROOT}/artifacts/tscdl/${tag}.log" \
     "${ROOT}/artifacts/tscdl/${tag}.guard.jsonl" \
