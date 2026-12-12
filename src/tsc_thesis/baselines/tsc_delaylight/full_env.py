@@ -58,6 +58,19 @@ SCENARIOS: Dict[str, dict] = {
         num_phases=4,
         num_seconds=3600,
     ),
+    # Paper ENV-3: six-phase intersection.  Same network/routes folder as
+    # ENV-2, but the 6phases net has 12 <phase> entries (6 green + 6 yellow),
+    # so the choose_next_phase action space is 6.
+    "train_six_345": dict(
+        folder="train_four_345",
+        sumo_cfg="env/train_four_345.sumocfg",
+        nets=["6phases.net.xml"],
+        default_net="6phases.net.xml",
+        routes=["0.rou.xml", "1.rou.xml", "2.rou.xml", "3.rou.xml", "4.rou.xml"],
+        tls_id="J1",
+        num_phases=6,
+        num_seconds=3600,
+    ),
 }
 
 
