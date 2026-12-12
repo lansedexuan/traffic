@@ -58,7 +58,7 @@ add_meta() {
 
 # ---------------------------------------------------------------- eval raw
 # ENV-2 main / delay sweep / ablations / training-seed replications.
-for pre in s1 s1002 s1003; do
+for pre in s1 s1001 s1002 s1003; do
   for suf in \
     d0_r d20_nofill_r d100_nofill_r d20_fill_r d100_fill_r \
     d20_repeat_r d100_repeat_r d20_noaction_r \
@@ -89,7 +89,7 @@ add_eval \
   "${ROOT}"/artifacts/tscdl/eval_full/sweep_fill_d* \
   "${ROOT}"/artifacts/tscdl/eval_full/sweep_nofill_d*
 # Multi-scene ENV-1 / ENV-3 (seed 1 and seed 2).
-for pre in s1 s1002 s1003; do
+for pre in s1 s1001 s1002 s1003; do
   for suf in \
     tdl_env1_three_1m_d0_r tdl_env1_three_1m_d20_nofill_r \
     tdl_env1_three_1m_d20_fill_r tdl_env1_three_1m_d100_nofill_r \
