@@ -27,7 +27,12 @@ if str(SRC) not in sys.path:
 from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
-from tsc_thesis.baselines.tsc_delaylight.full_env import FrameStackDelay, SCENARIOS, TSCDelayLightEnv
+from tsc_thesis.baselines.tsc_delaylight.full_env import (
+    SUMO_NETS,
+    FrameStackDelay,
+    SCENARIOS,
+    TSCDelayLightEnv,
+)
 from tsc_thesis.baselines.tsc_delaylight.full_models import phase_masks, safe_judge
 from tsc_thesis.methods.delay_fill import DelayFill
 from tsc_thesis.methods.prediction_augment import PredictionAugment
@@ -37,12 +42,18 @@ def parse_tripinfo(path: Path) -> dict:
     root = ET.parse(path).getroot()
     trips = root.findall("tripinfo")
     if not trips:
-        return {"num_vehicles": 0}
+        return {"num_vehicles": 0, "arrived": 0, "unfinished": 0}
     wait = [float(t.get("waitingTime", 0.0)) for t in trips]
     dur = [float(t.get("duration", 0.0)) for t in trips]
     loss = [float(t.get("timeLoss", 0.0)) for t in trips]
+    # SUMO writes arrival="-1.00" for vehicles still running at simulation end
+    # (--tripinfo-output.write-unfinished).  Count them so a run with missing
+    # arrivals is not silently treated as complete.
+    unfinished = sum(1 for t in trips if float(t.get("arrival", "-1")) <= 0)
     return {
         "num_vehicles": len(trips),
+        "arrived": len(trips) - unfinished,
+        "unfinished": unfinished,
         "waiting_time_mean": float(np.mean(wait)),
         "duration_mean": float(np.mean(dur)),
         "time_loss_mean": float(np.mean(loss)),
@@ -50,15 +61,61 @@ def parse_tripinfo(path: Path) -> dict:
 
 
 def parse_statistic(path: Path) -> dict:
-    """Read SUMO statistic-output vehicleTripStatistics (paper's metric)."""
+    """Read SUMO statistic-output (paper metric + vehicle lifecycle counts)."""
     root = ET.parse(path).getroot()
+    out = {}
+    for v in root.iter("vehicles"):
+        out.update(
+            {
+                "loaded": int(v.get("loaded", -1)),
+                "inserted": int(v.get("inserted", -1)),
+                "running": int(v.get("running", -1)),
+                "waiting": int(v.get("waiting", -1)),
+            }
+        )
     for vts in root.iter("vehicleTripStatistics"):
-        return {
-            "stat_waiting_time": float(vts.get("waitingTime", "nan")),
-            "stat_time_loss": float(vts.get("timeLoss", "nan")),
-            "stat_duration": float(vts.get("duration", "nan")),
-        }
-    return {}
+        out.update(
+            {
+                "stat_waiting_time": float(vts.get("waitingTime", "nan")),
+                "stat_time_loss": float(vts.get("timeLoss", "nan")),
+                "stat_duration": float(vts.get("duration", "nan")),
+            }
+        )
+    return out
+
+
+def count_route_vehicles(path: Path) -> int | None:
+    """Count vehicles declared by a route file (vehicles + explicit flow numbers)."""
+    try:
+        root = ET.parse(path).getroot()
+    except Exception:
+        return None
+    n = len(root.findall("vehicle"))
+    for flow in root.findall("flow"):
+        num = flow.get("number")
+        if num is not None:
+            n += int(float(num))
+    return n
+
+
+def pick_tripinfo(out_dir: Path, seed: int, fallback: Path) -> Path | None:
+    """Pick the tripinfo with the most <tripinfo> entries (never a config/empty file)."""
+    best, best_n = None, 0
+    for p in out_dir.glob(f"seed_{seed}_*.xml"):
+        try:
+            n = len(ET.parse(p).getroot().findall("tripinfo"))
+        except Exception:
+            continue
+        if n > best_n:
+            best, best_n = p, n
+    if best is not None:
+        return best
+    try:
+        if fallback.exists() and len(ET.parse(fallback).getroot().findall("tripinfo")) > 0:
+            return fallback
+    except Exception:
+        pass
+    return None
 
 
 def main() -> int:
@@ -101,14 +158,25 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     net = args.net or SCENARIOS[args.scenario]["default_net"]
 
+    route_path = None
+    if args.route:
+        p = Path(args.route)
+        route_path = p if p.is_absolute() else SUMO_NETS / SCENARIOS[args.scenario]["folder"] / "routes" / p
+    expected_vehicles = count_route_vehicles(route_path) if route_path else None
+    if expected_vehicles is not None:
+        print(f"expected vehicles per episode: {expected_vehicles}")
+
     results = []
     for i in range(args.episodes):
         seed = args.seed_start + i
         trip_path = out_dir / f"seed_{seed}.xml"
         stat_path = out_dir / f"seed_{seed}.stat.xml"
-        for p in (trip_path, stat_path):
-            if p.exists():
-                p.unlink()
+        # Delete every output of this seed, not only the nominal path: tshub
+        # writes tripinfo to seed_<seed>_<reset>.xml on its second simulation
+        # start, and a stale _1 file from an earlier run could otherwise be
+        # selected if the current run fails before writing its own.
+        for p in out_dir.glob(f"seed_{seed}*.xml"):
+            p.unlink()
 
         def _make():
             env = TSCDelayLightEnv(
@@ -166,14 +234,9 @@ def main() -> int:
             obs, _reward, done, _info = vec.step(action)
         vec.close()
 
-        candidates = sorted(
-            out_dir.glob(f"seed_{seed}_*.xml"),
-            key=lambda p: p.stat().st_size,
-            reverse=True,
-        )
-        actual = candidates[0] if candidates else trip_path
-        if not actual.exists():
-            print(f"seed {seed}: missing tripinfo {actual}")
+        actual = pick_tripinfo(out_dir, seed, trip_path)
+        if actual is None:
+            print(f"seed {seed}: missing/empty tripinfo (checked {out_dir})")
             continue
         metrics = parse_tripinfo(actual)
         metrics["seed"] = seed
@@ -184,7 +247,18 @@ def main() -> int:
                 reverse=True,
             )
             stat_file = stat_candidates[0] if stat_candidates else stat_path
-            metrics.update(parse_statistic(stat_file))
+            if stat_file.exists():
+                metrics.update(parse_statistic(stat_file))
+        if expected_vehicles is not None:
+            metrics["expected_vehicles"] = expected_vehicles
+            metrics["incomplete"] = metrics.get("num_vehicles", 0) < expected_vehicles
+            if metrics["incomplete"]:
+                print(
+                    f"seed {seed}: INCOMPLETE num_vehicles={metrics.get('num_vehicles')}/"
+                    f"{expected_vehicles} unfinished={metrics.get('unfinished')} "
+                    f"loaded={metrics.get('loaded')} inserted={metrics.get('inserted')} "
+                    f"waiting={metrics.get('waiting')}"
+                )
         results.append(metrics)
         print(f"seed {seed}: {metrics}")
 
@@ -194,6 +268,12 @@ def main() -> int:
         vals = [r[k] for r in results if k in r]
         if vals:
             summary[k] = {"mean": float(np.mean(vals)), "std": float(np.std(vals)), "n": len(vals)}
+    incomplete = [r for r in results if r.get("incomplete")]
+    summary["completion"] = {
+        "n": len(results),
+        "incomplete": len(incomplete),
+        "expected_vehicles": expected_vehicles,
+    }
     print(json.dumps(summary, indent=2))
     (out_dir / "summary.json").write_text(
         json.dumps({"tag": args.tag, "scenario": args.scenario, "summary": summary, "episodes": results}, indent=2),
