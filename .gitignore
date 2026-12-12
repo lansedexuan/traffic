@@ -87,3 +87,6 @@ tests/README.md
 /cotv复现.txt
 /cotvts复现.txt
 /cotvts运行.txt
+
+# Local raw-data archives (large; separate backup)
+archives/
