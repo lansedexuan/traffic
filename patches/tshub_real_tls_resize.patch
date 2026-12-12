@@ -1,0 +1,42 @@
+Make TransSimHub's TrafficLightInfo work on real nets with >12 movements.
+
+File: external/q2_2026/TransSimHub/tshub/traffic_light/traffic_light.py
+Without this patch, cologne1 (20 controlled links / >12 movements) raises
+IndexError in update_features because the builder initialises the per-movement
+arrays with 12 slots.  Applied locally 2026-12-12; external/ is gitignored, so
+re-apply this patch after restoring external/.
+
+--- a/external/q2_2026/TransSimHub/tshub/traffic_light/traffic_light.py
++++ b/external/q2_2026/TransSimHub/tshub/traffic_light/traffic_light.py
+@@ -86,6 +86,29 @@
+         self.phase2movements = self.tls_action.phase2movements
+         self.fromEdge_toEdge = self.tls_action.fromEdge_toEdge
+ 
++        # The builder initialises the per-movement arrays with 12 slots (its
++        # synthetic 4-phase assumption).  Real nets (e.g. cologne1) have more
++        # than 12 movements; resize/truncate every per-movement array to the
++        # actual movement_ids length.
++        n = len(self.movement_ids)
++        def _fit(seq, fill):
++            seq = list(seq)
++            if len(seq) < n:
++                seq.extend(fill() for _ in range(n - len(seq)))
++            return seq[:n]
++        self.last_step_vehicle_id_list = _fit(self.last_step_vehicle_id_list, lambda: [])
++        self.last_step_mean_speed = _fit(self.last_step_mean_speed, lambda: 0.0)
++        self.jam_length_vehicle = _fit(self.jam_length_vehicle, lambda: 0.0)
++        self.jam_length_meters = _fit(self.jam_length_meters, lambda: 0.0)
++        self.last_step_occupancy = _fit(self.last_step_occupancy, lambda: 0.0)
++        self.this_phase = _fit(self.this_phase, lambda: False)
++        self.last_phase = _fit(self.last_phase, lambda: False)
++        self.next_phase = _fit(self.next_phase, lambda: False)
++
+         logger.debug(f'SIM: Phase to Movement: \n{dict_to_str(self.phase2movements)}')
+@@ -114,7 +137,7 @@
+         """
+         self.this_phase_index = phase_index # 更新 phase 索引
+-        self.this_phase = np.zeros(12).astype(bool).tolist()
++        self.this_phase = np.zeros(len(self.movement_ids)).astype(bool).tolist()
+         if phase_index in self.phase2movements:
+             movements = self.phase2movements[phase_index]
+             for movement_id in movements:
